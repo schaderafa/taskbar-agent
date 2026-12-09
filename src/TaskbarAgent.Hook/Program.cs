@@ -76,6 +76,7 @@ internal static class Program
             }
 
             envelope["_providerHint"] = provider;
+            envelope["_eventUnixMs"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             if (!string.IsNullOrWhiteSpace(ev))
             {
                 if (envelope["hookEventName"] is null && envelope["hook_event_name"] is null && envelope["type"] is null)

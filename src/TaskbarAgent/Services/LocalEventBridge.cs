@@ -22,6 +22,7 @@ public sealed class LocalEventBridge : IDisposable
 
     private HttpListener? _listener;
     private FileSystemWatcher? _inboxWatcher;
+    private readonly SemaphoreSlim _inboxDrainLock = new(1, 1);
     private CancellationTokenSource? _cts;
     private Task? _listenTask;
     private readonly Func<IReadOnlyList<AgentSession>> _sessionsProvider;
@@ -42,7 +43,7 @@ public sealed class LocalEventBridge : IDisposable
         Port = port;
 
         StartInboxWatcher();
-        DrainExistingInboxFiles();
+        _ = Task.Run(() => DrainInboxQueueAsync(purgeStale: true));
 
         try
         {
@@ -87,26 +88,60 @@ public sealed class LocalEventBridge : IDisposable
                 NotifyFilter = NotifyFilters.FileName | NotifyFilters.CreationTime | NotifyFilters.LastWrite,
                 EnableRaisingEvents = true
             };
-            _inboxWatcher.Created += (_, e) => _ = Task.Run(() => ProcessInboxFileAsync(e.FullPath));
-            _inboxWatcher.Renamed += (_, e) => _ = Task.Run(() => ProcessInboxFileAsync(e.FullPath));
+            _inboxWatcher.Created += (_, _) => _ = Task.Run(() => DrainInboxQueueAsync(purgeStale: false));
+            _inboxWatcher.Renamed += (_, _) => _ = Task.Run(() => DrainInboxQueueAsync(purgeStale: false));
         }
         catch { }
     }
 
-    private void DrainExistingInboxFiles()
+    /// <summary>
+    /// Drains inbox JSON files strictly in chronological filename order ({unixMs}_{guid}.json),
+    /// preventing PostInvocation/Stop race conditions and discarding stale leftover files on startup.
+    /// </summary>
+    private async Task DrainInboxQueueAsync(bool purgeStale)
     {
+        await _inboxDrainLock.WaitAsync().ConfigureAwait(false);
         try
         {
             if (!Directory.Exists(InboxDirectory)) return;
-            foreach (var file in Directory.GetFiles(InboxDirectory, "*.json").OrderBy(File.GetCreationTimeUtc))
+
+            var files = Directory.GetFiles(InboxDirectory, "*.json")
+                .OrderBy(f => Path.GetFileName(f), StringComparer.Ordinal)
+                .ToList();
+
+            var nowUtc = DateTime.UtcNow;
+            foreach (var file in files)
             {
-                _ = Task.Run(() => ProcessInboxFileAsync(file));
+                try
+                {
+                    if (!File.Exists(file)) continue;
+
+                    if (purgeStale)
+                    {
+                        var age = nowUtc - File.GetLastWriteTimeUtc(file);
+                        if (age > TimeSpan.FromSeconds(45))
+                        {
+                            try { File.Delete(file); } catch { }
+                            continue;
+                        }
+                    }
+
+                    await ProcessInboxFileSequentiallyAsync(file).ConfigureAwait(false);
+                }
+                catch
+                {
+                    try { File.Delete(file); } catch { }
+                }
             }
         }
         catch { }
+        finally
+        {
+            _inboxDrainLock.Release();
+        }
     }
 
-    private async Task ProcessInboxFileAsync(string path)
+    private async Task ProcessInboxFileSequentiallyAsync(string path)
     {
         for (int attempt = 0; attempt < 5; attempt++)
         {
@@ -123,7 +158,7 @@ public sealed class LocalEventBridge : IDisposable
             }
             catch (IOException)
             {
-                await Task.Delay(35).ConfigureAwait(false);
+                await Task.Delay(30).ConfigureAwait(false);
             }
             catch
             {
@@ -215,26 +250,38 @@ public sealed class LocalEventBridge : IDisposable
             if (string.IsNullOrWhiteSpace(providerHint) && TryGetString(root, "_providerHint", out var envHint))
                 providerHint = envHint;
 
+            DateTimeOffset? eventTimestamp = null;
+            if (root.TryGetProperty("_eventUnixMs", out var tsProp) && tsProp.ValueKind == JsonValueKind.Number && tsProp.TryGetInt64(out var unixMs))
+                eventTimestamp = DateTimeOffset.FromUnixTimeMilliseconds(unixMs);
+
+            HookEventPayload? result = null;
+
             // 1. Detect Antigravity camelCase lifecycle hooks (hookEventName)
             if (TryGetString(root, "hookEventName", out var agyEvent))
             {
-                return NormalizeAntigravityHook(root, agyEvent!);
+                result = NormalizeAntigravityHook(root, agyEvent!);
             }
-
             // 2. Detect native Claude Code / Gemini CLI / Codex hook payloads
-            if (TryGetString(root, "hook_event_name", out var hookEvent) || TryGetString(root, "type", out hookEvent))
+            else if (TryGetString(root, "hook_event_name", out var hookEvent) || TryGetString(root, "type", out hookEvent))
             {
-                return NormalizeNativeHook(root, hookEvent!, providerHint);
+                result = NormalizeNativeHook(root, hookEvent!, providerHint);
+            }
+            else
+            {
+                // 3. Direct HookEventPayload JSON
+                var direct = JsonSerializer.Deserialize<HookEventPayload>(rawJson, JsonOptions);
+                if (direct is not null)
+                {
+                    if (string.IsNullOrWhiteSpace(direct.Provider) && !string.IsNullOrWhiteSpace(providerHint))
+                        direct.Provider = providerHint;
+                    result = direct;
+                }
             }
 
-            // 3. Direct HookEventPayload JSON
-            var direct = JsonSerializer.Deserialize<HookEventPayload>(rawJson, JsonOptions);
-            if (direct is not null)
-            {
-                if (string.IsNullOrWhiteSpace(direct.Provider) && !string.IsNullOrWhiteSpace(providerHint))
-                    direct.Provider = providerHint;
-                return direct;
-            }
+            if (result is not null && !result.EventTimestampUtc.HasValue && eventTimestamp.HasValue)
+                result.EventTimestampUtc = eventTimestamp;
+
+            return result;
         }
         catch
         {

@@ -269,6 +269,29 @@ public partial class App : System.Windows.Application
             _sessions.DismissSession("selftest-perm");
             bool dismissOk = !_sessions.GetSessions().Any(s => s.Id == "selftest-perm");
 
+            // Verify monotonic ordering: a late PostInvocation must NEVER overwrite a newer Stop (Done)
+            var tStop = DateTimeOffset.UtcNow;
+            var tOldPost = tStop.AddSeconds(-2);
+            _sessions.IngestHookEvent(new HookEventPayload
+            {
+                SessionId = "selftest-order",
+                Provider = "antigravity",
+                State = "done",
+                Headline = "Concluído",
+                Message = "Finalizado",
+                EventTimestampUtc = tStop
+            });
+            _sessions.IngestHookEvent(new HookEventPayload
+            {
+                SessionId = "selftest-order",
+                Provider = "antigravity",
+                State = "working",
+                Headline = "Analisando",
+                Message = "Revisando resultado...",
+                EventTimestampUtc = tOldPost
+            });
+            bool orderOk = _sessions.GetSessions().Any(s => s.Id == "selftest-order" && s.State == AgentState.Done);
+
             // Test Hook Manager non-destructively on temp files (Claude + Antigravity)
             var tmpDir = Path.Combine(Path.GetTempPath(), "TaskbarAgent_SelfTest_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tmpDir);
@@ -312,7 +335,7 @@ public partial class App : System.Windows.Application
             var projects = _sessions.GetProjects();
 
             log.Add($"Event send: direct={sent1}, gemini={sent2}, agy={sent3}, perm={sent4}, ask={sent5} | sessions: claude={hasClaude}, gemini={hasGemini}, agy={hasAgy}, perm={hasPerm}, ask={hasAsk}, inbox={hasInbox}");
-            log.Add($"Popup center checks: unread={unreadOk}, dismiss={dismissOk}, pebCwd={pebCwdOk} ({ownCwd})");
+            log.Add($"Popup center checks: unread={unreadOk}, dismiss={dismissOk}, orderGuard={orderOk}, pebCwd={pebCwdOk} ({ownCwd})");
             log.Add($"HookManager Claude roundtrip: install={hOk}, preserves={preservesOriginal}, uninstall={uOk}, clean={cleanlyRemoved}");
             log.Add($"HookManager Antigravity roundtrip: install={agyOk}, valid={agyValid}, uninstall={agyUnOk}, clean={agyCleaned}");
             log.Add($"Geometry check (H/V/Win10FlushFlyout): {geoOk} | Bottom={bIsland} | Win10FlyoutBottom={w10Flyout.Bottom}");
@@ -325,7 +348,7 @@ public partial class App : System.Windows.Application
 
             bool allPass = sent1 && sent2 && sent3 && sent4 && sent5
                 && hasClaude && hasGemini && hasAgy && hasPerm && hasAsk && hasInbox
-                && unreadOk && dismissOk && pebCwdOk
+                && unreadOk && dismissOk && orderOk && pebCwdOk
                 && hOk && preservesOriginal && uOk && cleanlyRemoved
                 && agyOk && agyValid && agyUnOk && agyCleaned
                 && geoOk;

@@ -85,6 +85,7 @@ public sealed class AgentSession
     [JsonIgnore]
     public nint WindowHandle { get; set; }
     public DateTimeOffset StartedWorkingAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset LastEventTimestampUtc { get; set; } = DateTimeOffset.MinValue;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
     public bool IsLiveProcess { get; set; }
     public bool IsFromHook { get; set; }
@@ -197,6 +198,7 @@ public sealed class HookEventPayload
     public string? Project { get; set; }
     public string? Cwd { get; set; }
     public int? Pid { get; set; }
+    public DateTimeOffset? EventTimestampUtc { get; set; }
 }
 
 public sealed class HookStatusInfo

@@ -173,7 +173,19 @@ public sealed class SessionMonitorService : IDisposable
             ? payload.Cwd
             : null;
 
+        var now = DateTimeOffset.UtcNow;
+        var eventTs = payload.EventTimestampUtc ?? now;
+        bool isActive = state is AgentState.Working or AgentState.Thinking or AgentState.RunningTool;
+
+        // Never revive a zombie "running" state from a stale event older than 45 seconds
+        if (isActive && payload.EventTimestampUtc.HasValue && (now - payload.EventTimestampUtc.Value) > TimeSpan.FromSeconds(45))
+            return;
+
         _hookSessions.TryGetValue(id, out var prior);
+
+        // Enforce monotonic timestamp order so a late PostInvocation/PreToolUse can NEVER overwrite a newer Stop
+        if (prior is not null && prior.LastEventTimestampUtc > DateTimeOffset.MinValue && eventTs < prior.LastEventTimestampUtc)
+            return;
 
         var projectName = !string.IsNullOrWhiteSpace(payload.Project)
             ? payload.Project!
@@ -182,8 +194,6 @@ public sealed class SessionMonitorService : IDisposable
                 : (prior?.ProjectName ?? DefaultSourceName(provider)));
 
         bool wasActive = prior is not null && prior.IsActiveWork;
-        bool isActive = state is AgentState.Working or AgentState.Thinking or AgentState.RunningTool;
-        var now = DateTimeOffset.UtcNow;
 
         var startedAt = (wasActive && isActive && prior is not null)
             ? prior.StartedWorkingAt
@@ -217,6 +227,7 @@ public sealed class SessionMonitorService : IDisposable
             ProcessId = payload.Pid ?? prior?.ProcessId,
             WindowHandle = prior?.WindowHandle ?? nint.Zero,
             StartedWorkingAt = startedAt,
+            LastEventTimestampUtc = eventTs,
             LastWorkDuration = completedDuration,
             UpdatedAt = now,
             IsLiveProcess = true,
@@ -277,6 +288,7 @@ public sealed class SessionMonitorService : IDisposable
             Headline = headline,
             Detail = finalDetail,
             StartedWorkingAt = startedAt,
+            LastEventTimestampUtc = now,
             LastWorkDuration = completedDuration,
             UpdatedAt = now,
             IsLiveProcess = isActive,
@@ -373,8 +385,14 @@ public sealed class SessionMonitorService : IDisposable
                 if (!string.IsNullOrWhiteSpace(s.ProjectPath) && Directory.Exists(s.ProjectPath))
                     UpsertProject(knownProjects, s.ProjectPath, s.SourceName, s.UpdatedAt, isOpenNow: true);
 
-                // Downgrade stuck active tasks after 12m; expire untouched Done/Error alerts after 30m
-                if (s.IsActiveWork && now - s.UpdatedAt > TimeSpan.FromMinutes(12))
+                // Settle orphaned PostInvocation ("Analisando") after 45s without follow-up,
+                // or any stuck active hook after 4m without heartbeat; expire untouched alerts after 30m
+                if (s.IsActiveWork && s.Headline == "Analisando" && now - s.UpdatedAt > TimeSpan.FromSeconds(45))
+                {
+                    _hookSessions.TryRemove(kv.Key, out _);
+                    continue;
+                }
+                if (s.IsActiveWork && now - s.UpdatedAt > TimeSpan.FromMinutes(4))
                 {
                     _hookSessions.TryRemove(kv.Key, out _);
                     continue;
