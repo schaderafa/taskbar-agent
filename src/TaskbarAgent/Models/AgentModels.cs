@@ -1,0 +1,232 @@
+using System.Text.Json.Serialization;
+
+namespace TaskbarAgent.Models;
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum ProviderKind
+{
+    Claude,
+    Gemini,
+    ChatGpt,
+    Codex,
+    Ide,
+    System
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum AgentState
+{
+    Idle,
+    Ready,
+    Working,
+    Thinking,
+    RunningTool,
+    WaitingInput,
+    Done,
+    Error
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum TaskbarEdge
+{
+    Left = 0,
+    Top = 1,
+    Right = 2,
+    Bottom = 3
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum IslandPositionMode
+{
+    AutoWeatherSlot,
+    NearTray,
+    StartEdge,
+    Center,
+    Manual
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum AppThemeMode
+{
+    Auto,
+    Dark,
+    Light
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum ShellStyleMode
+{
+    Auto,
+    Windows11,
+    Windows10
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum ToolCategory
+{
+    Cli,
+    App,
+    Ide
+}
+
+public sealed class AgentSession
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public ProviderKind Provider { get; set; } = ProviderKind.Claude;
+    public string SourceName { get; set; } = "Claude Code";
+    public string ProjectName { get; set; } = "Workspace";
+    public string ProjectPath { get; set; } = string.Empty;
+    public AgentState State { get; set; } = AgentState.Ready;
+    public string Headline { get; set; } = "Ready";
+    public string Detail { get; set; } = "Waiting for your prompt...";
+    public string ActiveTool { get; set; } = string.Empty;
+    public int? ProcessId { get; set; }
+    [JsonIgnore]
+    public nint WindowHandle { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public bool IsLiveProcess { get; set; }
+    public bool IsFromHook { get; set; }
+    public bool IsFromBuiltInChat { get; set; }
+
+    public int Priority => State switch
+    {
+        AgentState.WaitingInput => 100,
+        AgentState.Error => 95,
+        AgentState.RunningTool => 90,
+        AgentState.Working => 85,
+        AgentState.Thinking => 80,
+        AgentState.Done => 70,
+        AgentState.Ready => 40,
+        _ => 10
+    };
+
+    public string ProviderLabel => Provider switch
+    {
+        ProviderKind.Claude => "Claude",
+        ProviderKind.Gemini => "Gemini",
+        ProviderKind.ChatGpt => "ChatGPT",
+        ProviderKind.Codex => "Codex",
+        ProviderKind.Ide => SourceName,
+        _ => "Agent"
+    };
+
+    public string ShortStateLabel => State switch
+    {
+        AgentState.WaitingInput => "Aguardando",
+        AgentState.RunningTool => "Ação",
+        AgentState.Working => "Ativo",
+        AgentState.Thinking => "Pensando",
+        AgentState.Done => "Pronto",
+        AgentState.Error => "Erro",
+        _ => "Pronto"
+    };
+}
+
+public sealed class ProjectWorkspace
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Name { get; set; } = string.Empty;
+    public string Path { get; set; } = string.Empty;
+    public string DiscoveredFrom { get; set; } = "Manual";
+    public bool IsPinned { get; set; }
+    public DateTimeOffset LastUsedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    public override string ToString() => string.IsNullOrWhiteSpace(Name) ? Path : Name;
+}
+
+public sealed class ChatMessage
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Role { get; set; } = "user"; // user | assistant | system
+    public string Content { get; set; } = string.Empty;
+    public DateTimeOffset Timestamp { get; set; } = DateTimeOffset.UtcNow;
+    public bool IsStreaming { get; set; }
+    public bool IsError { get; set; }
+}
+
+public sealed class ChatThread
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Title { get; set; } = "Novo chat";
+    public ProviderKind Provider { get; set; } = ProviderKind.Claude;
+    public string ProjectPath { get; set; } = string.Empty;
+    public string ProjectName { get; set; } = "Geral";
+    public string? ProviderSessionId { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public List<ChatMessage> Messages { get; set; } = [];
+
+    public override string ToString() => string.IsNullOrWhiteSpace(Title) ? "Novo chat" : Title;
+}
+
+public sealed class DetectedTool
+{
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string Subtitle { get; set; } = string.Empty;
+    public ToolCategory Category { get; set; }
+    public ProviderKind Provider { get; set; } = ProviderKind.Ide;
+    public string ExecutablePath { get; set; } = string.Empty;
+    public string? AppUserModelId { get; set; }
+    public string? WebFallbackUrl { get; set; }
+    public bool IsInstalled { get; set; }
+    public bool IsRunning { get; set; }
+    [JsonIgnore]
+    public nint RunningWindowHandle { get; set; }
+}
+
+public sealed class HookEventPayload
+{
+    public string? SessionId { get; set; }
+    public string? Provider { get; set; }
+    public string? Source { get; set; }
+    public string? State { get; set; }
+    public string? Headline { get; set; }
+    public string? Message { get; set; }
+    public string? Tool { get; set; }
+    public string? Project { get; set; }
+    public string? Cwd { get; set; }
+    public int? Pid { get; set; }
+}
+
+public sealed class HookStatusInfo
+{
+    public ProviderKind Provider { get; set; }
+    public string DisplayName { get; set; } = string.Empty;
+    public string ConfigPath { get; set; } = string.Empty;
+    public bool IsToolDetected { get; set; }
+    public bool IsInstalled { get; set; }
+    public string StatusNote { get; set; } = string.Empty;
+}
+
+public sealed class AppSettings
+{
+    public AppThemeMode Theme { get; set; } = AppThemeMode.Auto;
+    public ShellStyleMode ShellStyle { get; set; } = ShellStyleMode.Auto;
+    public IslandPositionMode PositionMode { get; set; } = IslandPositionMode.AutoWeatherSlot;
+    public bool OpenOnHover { get; set; } = true;
+    public bool HideInFullscreen { get; set; } = true;
+    public bool StartWithWindows { get; set; } = false;
+    public int BridgePort { get; set; } = 47821;
+    public double ManualOffsetX { get; set; } = 16;
+    public double ManualOffsetY { get; set; } = 0;
+    public string? ActiveProjectPath { get; set; }
+    public ProviderKind DefaultChatProvider { get; set; } = ProviderKind.Claude;
+    public List<ProjectWorkspace> SavedProjects { get; set; } = [];
+}
+
+public sealed class TaskbarGeometry
+{
+    public nint TaskbarHandle { get; set; }
+    public nint TrayHandle { get; set; }
+    public TaskbarEdge Edge { get; set; } = TaskbarEdge.Bottom;
+    public bool IsVertical => Edge is TaskbarEdge.Left or TaskbarEdge.Right;
+    public bool IsCenteredWin11 { get; set; }
+    public bool IsAutoHide { get; set; }
+    public bool IsHiddenByAutoHide { get; set; }
+    public bool IsFullscreenActive { get; set; }
+    public System.Windows.Rect TaskbarRectPx { get; set; }
+    public System.Windows.Rect TrayRectPx { get; set; }
+    public System.Windows.Rect MonitorBoundsPx { get; set; }
+    public System.Windows.Rect WorkAreaPx { get; set; }
+    public double DpiScale { get; set; } = 1.0;
+}

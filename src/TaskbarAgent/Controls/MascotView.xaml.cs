@@ -1,0 +1,247 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Threading;
+using TaskbarAgent.Models;
+using TaskbarAgent.Services;
+using MediaColor = System.Windows.Media.Color;
+
+namespace TaskbarAgent.Controls;
+
+public partial class MascotView : System.Windows.Controls.UserControl
+{
+    private readonly DispatcherTimer _animTimer;
+    private double _tick;
+    private int _blinkCounter;
+    private bool _isDark = true;
+
+    public static readonly DependencyProperty ProviderProperty =
+        DependencyProperty.Register(nameof(Provider), typeof(ProviderKind), typeof(MascotView),
+            new PropertyMetadata(ProviderKind.Claude, OnVisualPropChanged));
+
+    public static readonly DependencyProperty AgentStateProperty =
+        DependencyProperty.Register(nameof(AgentState), typeof(AgentState), typeof(MascotView),
+            new PropertyMetadata(AgentState.Ready, OnVisualPropChanged));
+
+    public static readonly DependencyProperty AnimateProperty =
+        DependencyProperty.Register(nameof(Animate), typeof(bool), typeof(MascotView),
+            new PropertyMetadata(true, OnAnimateChanged));
+
+    public ProviderKind Provider
+    {
+        get => (ProviderKind)GetValue(ProviderProperty);
+        set => SetValue(ProviderProperty, value);
+    }
+
+    public AgentState AgentState
+    {
+        get => (AgentState)GetValue(AgentStateProperty);
+        set => SetValue(AgentStateProperty, value);
+    }
+
+    public bool Animate
+    {
+        get => (bool)GetValue(AnimateProperty);
+        set => SetValue(AnimateProperty, value);
+    }
+
+    public MascotView()
+    {
+        InitializeComponent();
+        _animTimer = new DispatcherTimer(DispatcherPriority.Render)
+        {
+            Interval = TimeSpan.FromMilliseconds(50) // Smooth 20fps low-CPU taskbar micro-animation
+        };
+        _animTimer.Tick += OnAnimationTick;
+
+        Loaded += (_, _) =>
+        {
+            ApplyVisuals();
+            if (Animate) _animTimer.Start();
+        };
+        Unloaded += (_, _) => _animTimer.Stop();
+    }
+
+    public void ApplyTheme(bool isDark, MediaColor accentColor)
+    {
+        _isDark = isDark;
+        ApplyVisuals(accentColor);
+    }
+
+    private static void OnVisualPropChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is MascotView mv)
+            mv.ApplyVisuals();
+    }
+
+    private static void OnAnimateChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is not MascotView mv) return;
+        if ((bool)e.NewValue && mv.IsLoaded)
+            mv._animTimer.Start();
+        else
+            mv._animTimer.Stop();
+    }
+
+    private void ApplyVisuals(MediaColor? accentOverride = null)
+    {
+        ClaudeCanvas.Visibility = Provider == ProviderKind.Claude ? Visibility.Visible : Visibility.Collapsed;
+        GeminiCanvas.Visibility = Provider == ProviderKind.Gemini ? Visibility.Visible : Visibility.Collapsed;
+        OpenAiCanvas.Visibility = Provider is ProviderKind.ChatGpt or ProviderKind.Codex ? Visibility.Visible : Visibility.Collapsed;
+        IdeCanvas.Visibility = Provider is ProviderKind.Ide or ProviderKind.System ? Visibility.Visible : Visibility.Collapsed;
+
+        var providerColor = ThemeService.GetProviderColor(Provider, _isDark);
+        if (Provider is ProviderKind.Ide or ProviderKind.System && accentOverride.HasValue)
+            providerColor = accentOverride.Value;
+
+        var brush = new SolidColorBrush(providerColor);
+        brush.Freeze();
+
+        // Update provider hues cleanly
+        ClaudeBody.Fill = brush;
+        ClaudeArmL.Fill = brush;
+        ClaudeArmR.Fill = brush;
+        ClaudeLeg1.Fill = brush;
+        ClaudeLeg2.Fill = brush;
+        ClaudeLeg3.Fill = brush;
+        ClaudeLeg4.Fill = brush;
+
+        var eyeColor = _isDark ? MediaColor.FromRgb(0x1C, 0x1C, 0x1C) : MediaColor.FromRgb(0xF8, 0xF8, 0xF8);
+        ClaudeEyeL.Fill = new SolidColorBrush(eyeColor);
+        ClaudeEyeR.Fill = new SolidColorBrush(eyeColor);
+
+        GeminiStar.Fill = brush;
+        GeminiSubStar.Fill = brush;
+
+        OpenAiRing.Stroke = brush;
+        OpenAiHex.Stroke = brush;
+        OpenAiCore.Fill = brush;
+
+        IdeFrame.BorderBrush = brush;
+        IdeChevron.Stroke = brush;
+        IdeCursor.Fill = brush;
+
+        // Status attention badge dot
+        if (AgentState == AgentState.WaitingInput)
+        {
+            StatusBadgeDot.Fill = new SolidColorBrush(MediaColor.FromRgb(0xF5, 0xB0, 0x41));
+            StatusBadgeDot.Visibility = Visibility.Visible;
+        }
+        else if (AgentState == AgentState.Error)
+        {
+            StatusBadgeDot.Fill = new SolidColorBrush(MediaColor.FromRgb(0xE8, 0x5D, 0x5D));
+            StatusBadgeDot.Visibility = Visibility.Visible;
+        }
+        else if (AgentState == AgentState.Done)
+        {
+            StatusBadgeDot.Fill = new SolidColorBrush(MediaColor.FromRgb(0x3B, 0xC9, 0x83));
+            StatusBadgeDot.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            StatusBadgeDot.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void OnAnimationTick(object? sender, EventArgs e)
+    {
+        _tick += 0.16;
+        _blinkCounter++;
+
+        bool isActive = AgentState is AgentState.Working or AgentState.Thinking or AgentState.RunningTool;
+        bool isWaiting = AgentState == AgentState.WaitingInput;
+
+        if (Provider == ProviderKind.Claude)
+        {
+            // Natural eye blink every ~3.5 seconds
+            bool blinking = (_blinkCounter % 72) is >= 68 and <= 70;
+            ClaudeEyeL.Height = blinking ? 0.6 : 2.5;
+            ClaudeEyeR.Height = blinking ? 0.6 : 2.5;
+            Canvas.SetTop(ClaudeEyeL, blinking ? 7.0 : 6.0);
+            Canvas.SetTop(ClaudeEyeR, blinking ? 7.0 : 6.0);
+
+            if (isActive)
+            {
+                // Stepping legs + gentle energetic hop
+                double wave = Math.Sin(_tick * 2.4);
+                ClaudeBounce.Y = -Math.Abs(wave) * 1.4;
+                ClaudeLeg1.Height = wave > 0 ? 4.4 : 2.8;
+                ClaudeLeg2.Height = wave > 0 ? 2.8 : 4.4;
+                ClaudeLeg3.Height = wave > 0 ? 4.4 : 2.8;
+                ClaudeLeg4.Height = wave > 0 ? 2.8 : 4.4;
+            }
+            else if (isWaiting)
+            {
+                ClaudeBounce.Y = Math.Sin(_tick * 1.4) * 1.1;
+                ResetClaudeLegs();
+                StatusBadgeDot.Opacity = 0.55 + 0.45 * Math.Sin(_tick * 2.2);
+            }
+            else
+            {
+                // Subtle calm idle breathing
+                ClaudeBounce.Y = Math.Sin(_tick * 0.45) * 0.4;
+                ResetClaudeLegs();
+            }
+        }
+        else if (Provider == ProviderKind.Gemini)
+        {
+            if (isActive)
+            {
+                GeminiRotate.Angle = (_tick * 28.0) % 360.0;
+                double s = 0.92 + 0.12 * Math.Sin(_tick * 2.0);
+                GeminiScale.ScaleX = s;
+                GeminiScale.ScaleY = s;
+                GeminiSubStar.Opacity = 0.45 + 0.55 * Math.Abs(Math.Sin(_tick * 1.8));
+            }
+            else if (isWaiting)
+            {
+                double s = 0.95 + 0.08 * Math.Sin(_tick * 1.6);
+                GeminiScale.ScaleX = s;
+                GeminiScale.ScaleY = s;
+                StatusBadgeDot.Opacity = 0.55 + 0.45 * Math.Sin(_tick * 2.2);
+            }
+            else
+            {
+                GeminiRotate.Angle = 0;
+                double s = 0.98 + 0.03 * Math.Sin(_tick * 0.5);
+                GeminiScale.ScaleX = s;
+                GeminiScale.ScaleY = s;
+                GeminiSubStar.Opacity = 0.72;
+            }
+        }
+        else if (Provider is ProviderKind.ChatGpt or ProviderKind.Codex)
+        {
+            if (isActive)
+            {
+                OpenAiRotate.Angle = (_tick * 32.0) % 360.0;
+            }
+            else if (isWaiting)
+            {
+                OpenAiRotate.Angle = Math.Sin(_tick * 1.1) * 12.0;
+                StatusBadgeDot.Opacity = 0.55 + 0.45 * Math.Sin(_tick * 2.2);
+            }
+            else
+            {
+                OpenAiRotate.Angle = 0;
+            }
+        }
+        else
+        {
+            // IDE terminal cursor blink
+            if (isActive)
+                IdeCursor.Opacity = ((int)(_tick * 2.5) % 2) == 0 ? 1.0 : 0.25;
+            else if (isWaiting)
+                IdeCursor.Opacity = 0.55 + 0.45 * Math.Sin(_tick * 2.0);
+            else
+                IdeCursor.Opacity = ((int)(_tick * 0.8) % 2) == 0 ? 0.95 : 0.45;
+        }
+    }
+
+    private void ResetClaudeLegs()
+    {
+        ClaudeLeg1.Height = 4;
+        ClaudeLeg2.Height = 4;
+        ClaudeLeg3.Height = 4;
+        ClaudeLeg4.Height = 4;
+    }
+}
