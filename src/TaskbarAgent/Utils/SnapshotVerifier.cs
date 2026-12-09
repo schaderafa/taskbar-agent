@@ -42,26 +42,26 @@ public static class SnapshotVerifier
             Detail = "taskbar agent"
         };
 
-        var geminiWorking = new AgentSession
+        var agyThinking = new AgentSession
         {
             Id = "snap-2",
-            Provider = ProviderKind.Gemini,
-            SourceName = "Gemini CLI",
-            ProjectName = "taskbar agent",
-            State = AgentState.Working,
+            Provider = ProviderKind.Antigravity,
+            SourceName = "Antigravity",
+            ProjectName = "taskbar-agent",
+            State = AgentState.Thinking,
             Headline = "Pensando",
-            Detail = "taskbar agent"
+            Detail = "taskbar-agent"
         };
 
-        var codexWaiting = new AgentSession
+        var claudeApproval = new AgentSession
         {
             Id = "snap-3",
-            Provider = ProviderKind.Codex,
-            SourceName = "Codex CLI",
-            ProjectName = "PlasticBoy",
+            Provider = ProviderKind.Claude,
+            SourceName = "Claude Code",
+            ProjectName = "taskbar-agent",
             State = AgentState.WaitingInput,
-            Headline = "Aguardando",
-            Detail = "PlasticBoy"
+            Headline = "Aprovação!",
+            Detail = "Permitir Bash: git push?"
         };
 
         var ideDone = new AgentSession
@@ -69,19 +69,20 @@ public static class SnapshotVerifier
             Id = "snap-4",
             Provider = ProviderKind.Ide,
             SourceName = "VS Code",
-            ProjectName = "PlasticBoy",
+            ProjectName = "taskbar-agent",
             State = AgentState.Done,
             Headline = "Concluído",
-            Detail = "PlasticBoy"
+            Detail = "taskbar-agent"
         };
 
-        // 1. Render Island Bar Matrix (Horizontal Dark/Light Win11 & Win10 + Vertical Left/Right)
-        RenderIslandOnSimulatedTaskbar(Path.Combine(outDir, "island_h_win11_dark_ready.png"), claudeReady, 3, false, darkWin11, settings, theme, anchor, sessions);
-        RenderIslandOnSimulatedTaskbar(Path.Combine(outDir, "island_h_win11_dark_working.png"), geminiWorking, 3, false, darkWin11, settings, theme, anchor, sessions);
-        RenderIslandOnSimulatedTaskbar(Path.Combine(outDir, "island_h_win11_light_waiting.png"), codexWaiting, 2, false, lightWin11, settings, theme, anchor, sessions);
+        // 1. Render Island Bar Matrix (Win10 & Win11 Dark/Light + Vertical)
+        RenderIslandOnSimulatedTaskbar(Path.Combine(outDir, "island_h_win10_dark_ready.png"), claudeReady, 3, false, darkWin10, settings, theme, anchor, sessions);
+        RenderIslandOnSimulatedTaskbar(Path.Combine(outDir, "island_h_win10_dark_thinking.png"), agyThinking, 3, false, darkWin10, settings, theme, anchor, sessions);
+        RenderIslandOnSimulatedTaskbar(Path.Combine(outDir, "island_h_win10_dark_approval.png"), claudeApproval, 2, false, darkWin10, settings, theme, anchor, sessions);
+        RenderIslandOnSimulatedTaskbar(Path.Combine(outDir, "island_h_win11_dark_working.png"), agyThinking, 3, false, darkWin11, settings, theme, anchor, sessions);
+        RenderIslandOnSimulatedTaskbar(Path.Combine(outDir, "island_h_win11_light_waiting.png"), claudeApproval, 2, false, lightWin11, settings, theme, anchor, sessions);
         RenderIslandOnSimulatedTaskbar(Path.Combine(outDir, "island_h_win10_dark_done.png"), ideDone, 1, false, darkWin10, settings, theme, anchor, sessions);
         RenderIslandOnSimulatedTaskbar(Path.Combine(outDir, "island_v_win11_dark_ready.png"), claudeReady, 3, true, darkWin11, settings, theme, anchor, sessions);
-        RenderIslandOnSimulatedTaskbar(Path.Combine(outDir, "island_v_win10_light_working.png"), geminiWorking, 2, true, lightWin10, settings, theme, anchor, sessions);
 
         // Seed realistic live hook sessions for Flyout snapshots
         sessions.IngestHookEvent(new HookEventPayload
@@ -89,27 +90,27 @@ public static class SnapshotVerifier
             SessionId = "demo-claude",
             Provider = "claude",
             Source = "Claude Code",
-            State = "ready",
-            Headline = "Pronto",
-            Message = "taskbar agent",
-            Project = "taskbar agent"
+            State = "waitinginput",
+            Headline = "Aprovação!",
+            Message = "Permitir Bash: git push?",
+            Project = "taskbar-agent"
         });
         sessions.IngestHookEvent(new HookEventPayload
         {
-            SessionId = "demo-gemini",
-            Provider = "gemini",
-            Source = "Gemini CLI",
-            State = "working",
+            SessionId = "demo-agy",
+            Provider = "antigravity",
+            Source = "Antigravity",
+            State = "thinking",
             Headline = "Pensando",
-            Message = "taskbar agent",
-            Project = "taskbar agent"
+            Message = "Refatorando hooks",
+            Project = "taskbar-agent"
         });
 
-        // 2. Render Flyout Tabs (Dark Win11 + Light Win11)
+        // 2. Render Flyout Tabs (Windows 10 Dark + Windows 11 Dark/Light)
+        RenderFlyoutTab(Path.Combine(outDir, "flyout_win10_dark_agents.png"), 0, darkWin10, settings, theme, anchor, sessions, launcher, chat, hooks);
+        RenderFlyoutTab(Path.Combine(outDir, "flyout_win10_dark_settings.png"), 3, darkWin10, settings, theme, anchor, sessions, launcher, chat, hooks);
         RenderFlyoutTab(Path.Combine(outDir, "flyout_dark_agents.png"), 0, darkWin11, settings, theme, anchor, sessions, launcher, chat, hooks);
         RenderFlyoutTab(Path.Combine(outDir, "flyout_dark_chat.png"), 1, darkWin11, settings, theme, anchor, sessions, launcher, chat, hooks);
-        RenderFlyoutTab(Path.Combine(outDir, "flyout_dark_tools.png"), 2, darkWin11, settings, theme, anchor, sessions, launcher, chat, hooks);
-        RenderFlyoutTab(Path.Combine(outDir, "flyout_dark_settings.png"), 3, darkWin11, settings, theme, anchor, sessions, launcher, chat, hooks);
         RenderFlyoutTab(Path.Combine(outDir, "flyout_light_chat.png"), 1, lightWin11, settings, theme, anchor, sessions, launcher, chat, hooks);
 
         return 0;
@@ -142,7 +143,7 @@ public static class SnapshotVerifier
             BorderThickness = vertical ? new Thickness(0, 0, 1, 0) : new Thickness(0, 1, 0, 0),
             Width = vertical ? (themeSnapshot.IsWindows11 ? 66 : 68) : 420,
             Height = vertical ? 240 : (themeSnapshot.IsWindows11 ? 48 : 40),
-            Padding = new Thickness(vertical ? 4 : 16, vertical ? 16 : 4, vertical ? 4 : 16, vertical ? 16 : 4)
+            Padding = new Thickness(vertical ? 4 : 16, vertical ? 16 : (themeSnapshot.IsWindows11 ? 4 : 0), vertical ? 4 : 16, vertical ? 16 : (themeSnapshot.IsWindows11 ? 4 : 0))
         };
 
         var holder = new Grid();

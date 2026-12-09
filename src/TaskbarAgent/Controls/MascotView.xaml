@@ -70,12 +70,26 @@
                     <Rectangle x:Name="IdeCursor" Canvas.Left="12" Canvas.Top="11.5" Width="5.5" Height="1.8" RadiusX="0.6" RadiusY="0.6" Fill="#60CDFF"/>
                 </Canvas>
 
-                <!-- ATTENTION / STATUS DOT -->
-                <Ellipse x:Name="StatusBadgeDot" Width="5.5" Height="5.5"
-                         HorizontalAlignment="Right" VerticalAlignment="Top"
-                         Margin="0,0.5,0.5,0"
-                         Fill="#F5B041"
-                         Visibility="Collapsed"/>
+                <!-- WINDOWS 10/11 CIRCULAR CORNER BADGE (shows ! on approval/error or active session count like Win10 Weather) -->
+                <Border x:Name="StatusBadgeBorder"
+                        MinWidth="9.5"
+                        Height="9.5"
+                        CornerRadius="4.75"
+                        Padding="2,0"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Top"
+                        Margin="0,-1,-1.5,0"
+                        Background="#FFB900"
+                        Visibility="Collapsed">
+                    <TextBlock x:Name="StatusBadgeText"
+                               Text="!"
+                               FontSize="7"
+                               FontWeight="Bold"
+                               Foreground="#111111"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"
+                               Margin="0,-0.5,0,0"/>
+                </Border>
             </Grid>
         </Viewbox>
     </Grid>

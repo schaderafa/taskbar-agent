@@ -130,14 +130,14 @@ public partial class IslandWindow : Window
 
         ApplyOrientationLayout(vertical);
         ApplyTheme(theme);
-        RenderSessionText(session, totalSessions);
+        RenderSessionText(session, totalSessions, theme.IsWindows11);
         UpdateSurfaceAppearance(themeOverride: theme);
 
         double targetLen = ComputeDesiredLength(session, vertical);
         if (!vertical)
         {
             Width = targetLen;
-            Height = theme.IsWindows11 ? 40 : 36;
+            Height = theme.IsWindows11 ? 40 : 40;
         }
         else
         {
@@ -147,14 +147,17 @@ public partial class IslandWindow : Window
 
         if (session.State is AgentState.Working or AgentState.Thinking or AgentState.RunningTool)
         {
-            double trackW = Math.Max(34, Width - 16);
+            double trackW = Math.Max(34, Width - (theme.IsWindows11 ? 16 : 0));
             ProgressBar.Width = Math.Clamp(trackW * 0.42, 18, 68);
-            ProgressTrack.Opacity = 0.92;
+            ProgressTrack.Opacity = 0.95;
             ProgressTransform.X = Math.Round((trackW - ProgressBar.Width) * 0.45);
+            HElapsedText.Text = "12s";
+            HElapsedText.Visibility = Visibility.Visible;
         }
         else
         {
             ProgressTrack.Opacity = 0;
+            HElapsedText.Visibility = Visibility.Collapsed;
         }
     }
 
@@ -239,22 +242,44 @@ public partial class IslandWindow : Window
         bool isWorking = _currentSession.State is AgentState.Working or AgentState.Thinking or AgentState.RunningTool;
         if (isWorking)
         {
-            AnimateOpacity(ProgressTrack, 0.9, 180);
+            UpdateElapsedLabel();
+            AnimateOpacity(ProgressTrack, 0.95, 180);
             if (!_shimmerTimer.IsEnabled) _shimmerTimer.Start();
         }
         else
         {
+            HElapsedText.Visibility = Visibility.Collapsed;
             AnimateOpacity(ProgressTrack, 0.0, 220);
             _shimmerTimer.Stop();
         }
     }
 
-    private void RenderSessionText(AgentSession session, int totalCount)
+    private void UpdateElapsedLabel()
     {
+        if (!_currentSession.IsActiveWork || _currentGeometry.IsVertical)
+        {
+            HElapsedText.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var elapsed = DateTimeOffset.UtcNow - _currentSession.StartedWorkingAt;
+        HElapsedText.Text = elapsed.TotalMinutes >= 1
+            ? $"{(int)elapsed.TotalMinutes}m{elapsed.Seconds:D2}s"
+            : $"{Math.Max(1, (int)elapsed.TotalSeconds)}s";
+        HElapsedText.Visibility = Visibility.Visible;
+    }
+
+    private void RenderSessionText(AgentSession session, int totalCount, bool? isWin11Override = null)
+    {
+        bool isWin11 = isWin11Override ?? _theme.Current.IsWindows11;
+
         HorizontalMascot.Provider = session.Provider;
         HorizontalMascot.AgentState = session.State;
+        HorizontalMascot.BadgeCount = !isWin11 && totalCount > 1 ? totalCount : 0;
+
         VerticalMascot.Provider = session.Provider;
         VerticalMascot.AgentState = session.State;
+        VerticalMascot.BadgeCount = !isWin11 && totalCount > 1 ? totalCount : 0;
 
         HHeadlineText.Text = string.IsNullOrWhiteSpace(session.Headline) ? session.ShortStateLabel : session.Headline;
 
@@ -265,7 +290,8 @@ public partial class IslandWindow : Window
         VStateText.Text = session.ShortStateLabel;
         VProjectText.Text = string.IsNullOrWhiteSpace(session.ProjectName) ? session.ProviderLabel : session.ProjectName;
 
-        bool showCount = totalCount > 1;
+        // On Windows 10 the circular corner badge on the mascot shows the count; on Win11 show the subtle +N chip
+        bool showCount = totalCount > 1 && isWin11;
         HCountBadge.Visibility = showCount ? Visibility.Visible : Visibility.Collapsed;
         VCountBadge.Visibility = showCount ? Visibility.Visible : Visibility.Collapsed;
         if (showCount)
@@ -294,38 +320,90 @@ public partial class IslandWindow : Window
     {
         var theme = themeOverride ?? _theme.Current;
         var providerColor = ThemeService.GetProviderColor(_currentSession.Provider, theme.IsDark);
-        ProgressBar.Background = new SolidColorBrush(providerColor);
+        bool isWin10 = !theme.IsWindows11;
+
+        var indicatorColor = _currentSession.State switch
+        {
+            AgentState.WaitingInput => MediaColor.FromRgb(0xFF, 0xB9, 0x00),
+            AgentState.Error => MediaColor.FromRgb(0xE8, 0x11, 0x23),
+            AgentState.Done => MediaColor.FromRgb(0x16, 0xC6, 0x0C),
+            _ => isWin10 && _currentSession.Provider == ProviderKind.Ide ? theme.AccentColor : providerColor
+        };
+
+        ProgressBar.Background = new SolidColorBrush(indicatorColor);
+        ProgressTrack.Margin = isWin10 ? new Thickness(0) : new Thickness(8, 0, 8, 0.5);
+        ProgressBar.CornerRadius = isWin10 ? new CornerRadius(0) : new CornerRadius(1);
 
         bool isWorking = _currentSession.State is AgentState.Working or AgentState.Thinking or AgentState.RunningTool;
         bool isAttention = _currentSession.State is AgentState.WaitingInput or AgentState.Error;
         bool isDone = _currentSession.State == AgentState.Done;
 
+        // Opaque sampled taskbar backdrop on Windows 10 cleanly hides News & Interests behind the widget
+        bool opaqueWin10Cover = isWin10 && _settings.Current.CoverWeatherWidget;
+        var baseTaskbar = _currentGeometry.SampledTaskbarColor ?? theme.TaskbarSurface;
+
         if (_isHovered || _isFlyoutOpen)
         {
             IslandSurface.Background = new SolidColorBrush(theme.IslandHoverBackground);
-            IslandSurface.BorderBrush = new SolidColorBrush(theme.IslandBorder);
+            IslandSurface.BorderBrush = isWin10 ? System.Windows.Media.Brushes.Transparent : new SolidColorBrush(theme.IslandBorder);
         }
         else if (isAttention)
         {
             var tintColor = _currentSession.State == AgentState.Error
-                ? MediaColor.FromRgb(0xE8, 0x5D, 0x5D)
-                : providerColor;
-            var tintAlpha = theme.IsDark ? (byte)0x26 : (byte)0x1A;
-            IslandSurface.Background = new SolidColorBrush(MediaColor.FromArgb(tintAlpha, tintColor.R, tintColor.G, tintColor.B));
-            IslandSurface.BorderBrush = new SolidColorBrush(MediaColor.FromArgb(theme.IsDark ? (byte)0x88 : (byte)0x66, tintColor.R, tintColor.G, tintColor.B));
+                ? MediaColor.FromRgb(0xE8, 0x11, 0x23)
+                : MediaColor.FromRgb(0xFF, 0xB9, 0x00);
+            if (opaqueWin10Cover)
+            {
+                var blended = BlendColor(baseTaskbar, tintColor, theme.IsDark ? 0.24 : 0.18);
+                IslandSurface.Background = new SolidColorBrush(blended);
+                IslandSurface.BorderBrush = System.Windows.Media.Brushes.Transparent;
+            }
+            else
+            {
+                var tintAlpha = theme.IsDark ? (byte)0x26 : (byte)0x1A;
+                IslandSurface.Background = new SolidColorBrush(MediaColor.FromArgb(tintAlpha, tintColor.R, tintColor.G, tintColor.B));
+                IslandSurface.BorderBrush = new SolidColorBrush(MediaColor.FromArgb(theme.IsDark ? (byte)0x88 : (byte)0x66, tintColor.R, tintColor.G, tintColor.B));
+            }
         }
         else if (isWorking || isDone)
         {
-            IslandSurface.Background = new SolidColorBrush(theme.IslandActiveBackground);
-            IslandSurface.BorderBrush = new SolidColorBrush(theme.IslandBorder);
+            IslandSurface.Background = new SolidColorBrush(opaqueWin10Cover
+                ? BlendColor(baseTaskbar, theme.IsDark ? MediaColor.FromRgb(0xFF, 0xFF, 0xFF) : MediaColor.FromRgb(0x00, 0x00, 0x00), 0.06)
+                : theme.IslandActiveBackground);
+            IslandSurface.BorderBrush = isWin10 ? System.Windows.Media.Brushes.Transparent : new SolidColorBrush(theme.IslandBorder);
         }
         else
         {
-            // Blends seamlessly into the Windows 10/11 taskbar like the News/Weather widget
-            IslandSurface.Background = new SolidColorBrush(theme.IslandIdleBackground);
+            IslandSurface.Background = new SolidColorBrush(opaqueWin10Cover ? baseTaskbar : theme.IslandIdleBackground);
             IslandSurface.BorderBrush = System.Windows.Media.Brushes.Transparent;
         }
+
+        // Signature Windows 10 taskbar bottom accent indicator line
+        if (isWin10 && !_currentGeometry.IsVertical && !isWorking)
+        {
+            Win10BottomBar.Visibility = Visibility.Visible;
+            Win10BottomBar.Background = new SolidColorBrush(indicatorColor);
+            if (_isHovered || _isFlyoutOpen || isAttention)
+            {
+                Win10BottomBar.HorizontalAlignment = System.Windows.HorizontalAlignment.Stretch;
+                Win10BottomBar.Width = double.NaN;
+            }
+            else
+            {
+                Win10BottomBar.HorizontalAlignment = System.Windows.HorizontalAlignment.Center;
+                Win10BottomBar.Width = isDone ? 112 : 44;
+            }
+        }
+        else
+        {
+            Win10BottomBar.Visibility = Visibility.Collapsed;
+        }
     }
+
+    private static MediaColor BlendColor(MediaColor a, MediaColor b, double ratio) => MediaColor.FromRgb(
+        (byte)Math.Clamp(a.R + (b.R - a.R) * ratio, 0, 255),
+        (byte)Math.Clamp(a.G + (b.G - a.G) * ratio, 0, 255),
+        (byte)Math.Clamp(a.B + (b.B - a.B) * ratio, 0, 255));
 
     private void ApplyBounds(bool animate)
     {
@@ -336,7 +414,8 @@ public partial class IslandWindow : Window
             _theme.Current.IsWindows11,
             desiredLength,
             _settings.Current.ManualOffsetX,
-            _settings.Current.ManualOffsetY);
+            _settings.Current.ManualOffsetY,
+            _settings.Current.CoverWeatherWidget);
 
         if (!animate || !IsLoaded)
         {
@@ -407,13 +486,14 @@ public partial class IslandWindow : Window
 
     private void OnShimmerTick(object? sender, EventArgs e)
     {
-        double trackW = Math.Max(34, ActualWidth - 16);
+        double trackW = Math.Max(34, ActualWidth - (_theme.Current.IsWindows11 ? 16 : 0));
         double barW = Math.Clamp(trackW * 0.42, 18, 68);
         ProgressBar.Width = barW;
         _shimmerPos += Math.Max(2.2, trackW * 0.025);
         if (_shimmerPos > trackW + 10)
             _shimmerPos = -barW - 4;
         ProgressTransform.X = _shimmerPos;
+        UpdateElapsedLabel();
     }
 
     private void OnIslandMouseEnter(object sender, MouseEventArgs e)
@@ -446,6 +526,12 @@ public partial class IslandWindow : Window
             _dragStartOffsetX = Left - (_currentGeometry.TaskbarRectPx.Left / Math.Max(1.0, _currentGeometry.DpiScale));
             _dragStartOffsetY = Top - (_currentGeometry.TaskbarRectPx.Top / Math.Max(1.0, _currentGeometry.DpiScale));
             CaptureMouse();
+            return;
+        }
+
+        if (e.ClickCount == 2 && _currentSession.WindowHandle != nint.Zero)
+        {
+            Win32Native.FocusWindow(_currentSession.WindowHandle);
             return;
         }
 

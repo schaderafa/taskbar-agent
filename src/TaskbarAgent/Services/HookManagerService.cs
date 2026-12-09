@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using TaskbarAgent.Models;
@@ -9,22 +10,71 @@ public sealed class HookManagerService
 {
     private const string HookMarker = "TaskbarAgent";
 
-    private static readonly string[] ClaudeEvents =
+    private static readonly JsonSerializerOptions CleanJsonOptions = new()
+    {
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
+    private static readonly (string Name, bool WithMatcher)[] ClaudeEvents =
     [
-        "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Notification", "Stop", "SessionEnd"
+        ("SessionStart", false),
+        ("UserPromptSubmit", false),
+        ("PreToolUse", true),
+        ("PostToolUse", true),
+        ("PermissionRequest", true),
+        ("Notification", true),
+        ("Stop", false),
+        ("SessionEnd", false)
     ];
 
-    private static readonly string[] GeminiEvents =
+    private static readonly (string Name, bool WithMatcher)[] GeminiEvents =
     [
-        "SessionStart", "BeforeAgent", "BeforeTool", "AfterTool", "Notification", "AfterAgent", "SessionEnd"
+        ("SessionStart", false),
+        ("BeforeAgent", false),
+        ("BeforeTool", true),
+        ("AfterTool", true),
+        ("Notification", false),
+        ("AfterAgent", false),
+        ("SessionEnd", false)
     ];
 
-    public string ExePath => Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "TaskbarAgent.exe");
+    /// <summary>
+    /// Prefers lightweight console TaskbarAgent.Hook.exe (~35ms startup + clean stdout/inbox) beside TaskbarAgent.exe.
+    /// </summary>
+    public string HookExePath
+    {
+        get
+        {
+            var beside = Path.Combine(AppContext.BaseDirectory, "TaskbarAgent.Hook.exe");
+            if (File.Exists(beside)) return beside;
+            return Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "TaskbarAgent.exe");
+        }
+    }
 
     public List<HookStatusInfo> GetHookStatuses(ToolLauncherService launcher)
     {
         var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var list = new List<HookStatusInfo>();
+
+        // Antigravity global hooks (~/.gemini/config/hooks.json)
+        var agyDir = Path.Combine(userProfile, ".gemini", "antigravity");
+        var agyInstalledOnMachine = Directory.Exists(agyDir)
+            || launcher.GetTools().Any(t => t.Id == "ide-antigravity" && t.IsInstalled);
+        if (agyInstalledOnMachine)
+        {
+            var agyHooks = Path.Combine(userProfile, ".gemini", "config", "hooks.json");
+            bool installed = CheckJsonHookInstalled(agyHooks);
+            list.Add(new HookStatusInfo
+            {
+                Provider = ProviderKind.Antigravity,
+                DisplayName = "Antigravity",
+                ConfigPath = agyHooks,
+                IsToolDetected = true,
+                IsInstalled = installed,
+                StatusNote = installed ? "Conectado" : "Desconectado"
+            });
+        }
 
         if (launcher.ResolveCliPath(ProviderKind.Claude) is not null)
         {
@@ -79,6 +129,8 @@ public sealed class HookManagerService
         var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         return provider switch
         {
+            ProviderKind.Antigravity => InstallAntigravityHooks(
+                customConfigPath ?? Path.Combine(userProfile, ".gemini", "config", "hooks.json")),
             ProviderKind.Claude => InstallJsonHooks(
                 customConfigPath ?? Path.Combine(userProfile, ".claude", "settings.json"),
                 ClaudeEvents,
@@ -98,6 +150,8 @@ public sealed class HookManagerService
         var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         return provider switch
         {
+            ProviderKind.Antigravity => UninstallAntigravityHooks(
+                customConfigPath ?? Path.Combine(userProfile, ".gemini", "config", "hooks.json")),
             ProviderKind.Claude => UninstallJsonHooks(customConfigPath ?? Path.Combine(userProfile, ".claude", "settings.json")),
             ProviderKind.Gemini => UninstallJsonHooks(customConfigPath ?? Path.Combine(userProfile, ".gemini", "settings.json")),
             ProviderKind.Codex => UninstallCodexHook(customConfigPath ?? Path.Combine(userProfile, ".codex", "config.toml")),
@@ -108,7 +162,92 @@ public sealed class HookManagerService
     public string GetGenericWebhookSnippet(int port)
         => $"Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:{port}/event' -ContentType 'application/json' -Body '{{\"provider\":\"ide\",\"state\":\"working\",\"headline\":\"Building\",\"message\":\"Compiling project...\",\"project\":\"MyApp\"}}'";
 
-    private (bool Success, string Message) InstallJsonHooks(string configPath, string[] eventNames, string providerTag)
+    private (bool Success, string Message) InstallAntigravityHooks(string configPath)
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(configPath);
+            if (!string.IsNullOrWhiteSpace(dir))
+                Directory.CreateDirectory(dir);
+
+            JsonObject root;
+            if (File.Exists(configPath))
+            {
+                BackupFile(configPath);
+                root = JsonNode.Parse(File.ReadAllText(configPath)) as JsonObject ?? new JsonObject();
+            }
+            else
+            {
+                root = new JsonObject();
+            }
+
+            // Clean up any prior taskbar-island entry if migrating to unified TaskbarAgent
+            root.Remove("taskbar-island");
+
+            JsonObject MakeCmd(string ev) => new()
+            {
+                ["type"] = "command",
+                ["command"] = $"\"{HookExePath}\" --hook antigravity --event {ev}",
+                ["timeout"] = 5
+            };
+
+            // Avoid PreToolUse so Antigravity's built-in permission policies remain 100% untouched
+            root["taskbar-agent"] = new JsonObject
+            {
+                ["enabled"] = true,
+                ["SessionStart"] = new JsonArray { MakeCmd("SessionStart") },
+                ["PreInvocation"] = new JsonArray { MakeCmd("PreInvocation") },
+                ["PostToolUse"] = new JsonArray
+                {
+                    new JsonObject
+                    {
+                        ["matcher"] = "*",
+                        ["hooks"] = new JsonArray { MakeCmd("PostToolUse") }
+                    }
+                },
+                ["PostInvocation"] = new JsonArray { MakeCmd("PostInvocation") },
+                ["Stop"] = new JsonArray { MakeCmd("Stop") }
+            };
+
+            File.WriteAllText(configPath, root.ToJsonString(CleanJsonOptions));
+            return (true, "Hooks do Antigravity instalados em hooks.json");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Failed to install Antigravity hooks: {ex.Message}");
+        }
+    }
+
+    private static (bool Success, string Message) UninstallAntigravityHooks(string configPath)
+    {
+        try
+        {
+            if (!File.Exists(configPath))
+                return (true, "hooks.json não existe.");
+
+            BackupFile(configPath);
+            var root = JsonNode.Parse(File.ReadAllText(configPath)) as JsonObject;
+            if (root is null) return (true, "Sem hooks configurados.");
+
+            var keysToRemove = root
+                .Where(kv => kv.Key.Contains("taskbar-agent", StringComparison.OrdinalIgnoreCase)
+                    || (kv.Value?.ToJsonString().Contains(HookMarker, StringComparison.OrdinalIgnoreCase) ?? false))
+                .Select(kv => kv.Key)
+                .ToList();
+
+            foreach (var k in keysToRemove)
+                root.Remove(k);
+
+            File.WriteAllText(configPath, root.ToJsonString(CleanJsonOptions));
+            return (true, "Hooks do Antigravity removidos.");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Failed to uninstall Antigravity hooks: {ex.Message}");
+        }
+    }
+
+    private (bool Success, string Message) InstallJsonHooks(string configPath, (string Name, bool WithMatcher)[] events, string providerTag)
     {
         try
         {
@@ -134,9 +273,7 @@ public sealed class HookManagerService
                 root["hooks"] = hooksObj;
             }
 
-            var command = $"\"{ExePath}\" --hook {providerTag}";
-
-            foreach (var evName in eventNames)
+            foreach (var (evName, withMatcher) in events)
             {
                 if (hooksObj[evName] is not JsonArray arr)
                 {
@@ -146,23 +283,25 @@ public sealed class HookManagerService
 
                 RemoveExistingEntries(arr);
 
-                var entry = new JsonObject
+                var command = $"\"{HookExePath}\" --hook {providerTag} --event {evName}";
+                var entry = new JsonObject();
+                if (withMatcher)
+                    entry["matcher"] = "*";
+
+                entry["hooks"] = new JsonArray
                 {
-                    ["hooks"] = new JsonArray
+                    new JsonObject
                     {
-                        new JsonObject
-                        {
-                            ["type"] = "command",
-                            ["command"] = command
-                        }
+                        ["type"] = "command",
+                        ["command"] = command,
+                        ["timeout"] = 5
                     }
                 };
                 arr.Add(entry);
             }
 
-            var output = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
-            File.WriteAllText(configPath, output);
-            return (true, $"Hooks installed in {Path.GetFileName(configPath)}");
+            File.WriteAllText(configPath, root.ToJsonString(CleanJsonOptions));
+            return (true, $"Hooks instalados em {Path.GetFileName(configPath)}");
         }
         catch (Exception ex)
         {
@@ -199,7 +338,7 @@ public sealed class HookManagerService
             if (hooksObj.Count == 0)
                 root.Remove("hooks");
 
-            File.WriteAllText(configPath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(configPath, root.ToJsonString(CleanJsonOptions));
             return (true, "Hooks removed cleanly.");
         }
         catch (Exception ex)
@@ -221,7 +360,7 @@ public sealed class HookManagerService
                 BackupFile(configPath);
 
             lines.RemoveAll(l => l.Contains(HookMarker, StringComparison.OrdinalIgnoreCase));
-            var escapedExe = ExePath.Replace("\\", "\\\\");
+            var escapedExe = HookExePath.Replace("\\", "\\\\");
             lines.Add($"notify = [\"{escapedExe}\", \"--hook\", \"codex\"] # TaskbarAgent");
             File.WriteAllLines(configPath, lines);
             return (true, "Codex notify hook installed.");
@@ -253,8 +392,11 @@ public sealed class HookManagerService
         for (int i = arr.Count - 1; i >= 0; i--)
         {
             var raw = arr[i]?.ToJsonString() ?? string.Empty;
-            if (raw.Contains(HookMarker, StringComparison.OrdinalIgnoreCase))
+            if (raw.Contains(HookMarker, StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("TaskbarIsland", StringComparison.OrdinalIgnoreCase))
+            {
                 arr.RemoveAt(i);
+            }
         }
     }
 

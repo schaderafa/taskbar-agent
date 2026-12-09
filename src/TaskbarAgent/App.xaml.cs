@@ -203,7 +203,7 @@ public partial class App : System.Windows.Application
         var log = new List<string>();
         try
         {
-            int testPort = 47891;
+            int testPort = FindFreeLocalPort();
             InitializeCoreServices(startBridge: false);
             bool started = _bridge!.Start(testPort);
             log.Add($"Bridge started on :{testPort} => {started}");
@@ -225,34 +225,70 @@ public partial class App : System.Windows.Application
                 "gemini",
                 testPort);
 
-            await Task.Delay(150);
+            bool sent3 = await LocalEventBridge.SendRawHookAsync(
+                JsonSerializer.Serialize(new { hookEventName = "PreInvocation", conversationId = "selftest-agy-001", cwd = Environment.CurrentDirectory, lastUserInput = "Refatorar API" }),
+                "antigravity",
+                testPort);
+
+            bool sent4 = await LocalEventBridge.SendRawHookAsync(
+                JsonSerializer.Serialize(new { hook_event_name = "PermissionRequest", session_id = "selftest-perm", cwd = Environment.CurrentDirectory, tool_name = "Bash", tool_input = new { command = "git push" } }),
+                "claude",
+                testPort);
+
+            // Test file-inbox fallback delivery
+            LocalEventBridge.WriteInboxFallback(JsonSerializer.Serialize(new
+            {
+                sessionId = "selftest-inbox",
+                provider = "codex",
+                state = "working",
+                headline = "Inbox",
+                message = "File drop verified",
+                project = "taskbar-agent"
+            }));
+
+            await Task.Delay(300);
             var sessions = _sessions!.GetSessions();
             bool hasClaude = sessions.Any(s => s.Id == "selftest-claude" && s.State == AgentState.Working);
             bool hasGemini = sessions.Any(s => s.Id == "selftest-gemini" && s.Provider == ProviderKind.Gemini);
+            bool hasAgy = sessions.Any(s => s.Provider == ProviderKind.Antigravity && s.State == AgentState.Thinking);
+            bool hasPerm = sessions.Any(s => s.Id == "selftest-perm" && s.State == AgentState.WaitingInput);
+            bool hasInbox = sessions.Any(s => s.Id == "selftest-inbox" && s.Provider == ProviderKind.Codex);
 
-            // Test Hook Manager non-destructively on temp files
+            // Test Hook Manager non-destructively on temp files (Claude + Antigravity)
             var tmpDir = Path.Combine(Path.GetTempPath(), "TaskbarAgent_SelfTest_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tmpDir);
             var tmpClaude = Path.Combine(tmpDir, "claude_settings.json");
             File.WriteAllText(tmpClaude, "{\"model\":\"sonnet\",\"theme\":\"dark\"}");
-            var (hOk, hMsg) = _hooks!.InstallHook(ProviderKind.Claude, tmpClaude);
+            var (hOk, _) = _hooks!.InstallHook(ProviderKind.Claude, tmpClaude);
             var mergedContent = File.ReadAllText(tmpClaude);
-            bool preservesOriginal = mergedContent.Contains("\"sonnet\"") && mergedContent.Contains("TaskbarAgent");
+            bool preservesOriginal = mergedContent.Contains("\"sonnet\"")
+                && mergedContent.Contains("TaskbarAgent")
+                && mergedContent.Contains("PermissionRequest")
+                && !mergedContent.Contains("\\u0022");
             var (uOk, _) = _hooks.UninstallHook(ProviderKind.Claude, tmpClaude);
             var cleanedContent = File.ReadAllText(tmpClaude);
             bool cleanlyRemoved = cleanedContent.Contains("\"sonnet\"") && !cleanedContent.Contains("TaskbarAgent");
+
+            var tmpAgy = Path.Combine(tmpDir, "hooks.json");
+            var (agyOk, _) = _hooks.InstallHook(ProviderKind.Antigravity, tmpAgy);
+            var agyContent = File.ReadAllText(tmpAgy);
+            bool agyValid = agyContent.Contains("taskbar-agent") && agyContent.Contains("PreInvocation") && agyContent.Contains("Stop");
+            var (agyUnOk, _) = _hooks.UninstallHook(ProviderKind.Antigravity, tmpAgy);
+            bool agyCleaned = !File.ReadAllText(tmpAgy).Contains("TaskbarAgent");
             Directory.Delete(tmpDir, recursive: true);
 
-            // Test Taskbar Anchor geometry for all 4 edges (Bottom, Top, Left, Right)
+            // Test Taskbar Anchor geometry for all 4 edges (Bottom Win10/Win11, Left, Right)
             var bottomGeo = new TaskbarGeometry { Edge = TaskbarEdge.Bottom, TaskbarRectPx = new Rect(0, 1032, 1920, 48), MonitorBoundsPx = new Rect(0, 0, 1920, 1080), DpiScale = 1.0, IsCenteredWin11 = false };
             var leftGeo = new TaskbarGeometry { Edge = TaskbarEdge.Left, TaskbarRectPx = new Rect(0, 0, 64, 1080), MonitorBoundsPx = new Rect(0, 0, 1920, 1080), DpiScale = 1.0 };
             var rightGeo = new TaskbarGeometry { Edge = TaskbarEdge.Right, TaskbarRectPx = new Rect(1856, 0, 64, 1080), MonitorBoundsPx = new Rect(0, 0, 1920, 1080), DpiScale = 1.0 };
 
             var bIsland = _anchor!.ComputeIslandBoundsDip(bottomGeo, IslandPositionMode.AutoWeatherSlot, true, 228, 0, 0);
+            var w10Flyout = _anchor.ComputeFlyoutBoundsDip(bottomGeo, bIsland, 396, 480, isWin11: false);
             var lIsland = _anchor.ComputeIslandBoundsDip(leftGeo, IslandPositionMode.AutoWeatherSlot, true, 88, 0, 0);
-            var rFlyout = _anchor.ComputeFlyoutBoundsDip(rightGeo, new Rect(1860, 800, 56, 88), 420, 530);
+            var rFlyout = _anchor.ComputeFlyoutBoundsDip(rightGeo, new Rect(1860, 800, 56, 88), 420, 530, isWin11: true);
 
             bool geoOk = bIsland.Top >= 1032 && bIsland.Bottom <= 1080
+                && Math.Abs(w10Flyout.Bottom - 1032) < 1.5
                 && lIsland.Left >= 0 && lIsland.Right <= 64
                 && rFlyout.Right < 1856;
 
@@ -260,9 +296,10 @@ public partial class App : System.Windows.Application
             var tools = _launcher!.GetTools(forceRefresh: true);
             var projects = _sessions.GetProjects();
 
-            log.Add($"Event send: direct={sent1}, hook={sent2}, hasClaude={hasClaude}, hasGemini={hasGemini}");
-            log.Add($"HookManager safe roundtrip: install={hOk}, preserves={preservesOriginal}, uninstall={uOk}, clean={cleanlyRemoved}");
-            log.Add($"Geometry check (H/V/Flyout): {geoOk} | Bottom={bIsland} | Left={lIsland} | RightFlyout={rFlyout}");
+            log.Add($"Event send: direct={sent1}, gemini={sent2}, agy={sent3}, perm={sent4} | sessions: claude={hasClaude}, gemini={hasGemini}, agy={hasAgy}, perm={hasPerm}, inbox={hasInbox}");
+            log.Add($"HookManager Claude roundtrip: install={hOk}, preserves={preservesOriginal}, uninstall={uOk}, clean={cleanlyRemoved}");
+            log.Add($"HookManager Antigravity roundtrip: install={agyOk}, valid={agyValid}, uninstall={agyUnOk}, clean={agyCleaned}");
+            log.Add($"Geometry check (H/V/Win10FlushFlyout): {geoOk} | Bottom={bIsland} | Win10FlyoutBottom={w10Flyout.Bottom}");
             log.Add($"Detected tools={tools.Count} (installed={tools.Count(t => t.IsInstalled)}), projects={projects.Count}, sessions={sessions.Count}");
             log.Add($"Installed CLIs: {string.Join(", ", tools.Where(t => t.Category == ToolCategory.Cli && t.IsInstalled).Select(t => t.Name))}");
             log.Add($"Installed IDEs: {string.Join(", ", tools.Where(t => t.Category == ToolCategory.Ide && t.IsInstalled).Select(t => t.Name))}");
@@ -270,7 +307,11 @@ public partial class App : System.Windows.Application
             var reportPath = Path.Combine(AppContext.BaseDirectory, "selftest_report.txt");
             File.WriteAllLines(reportPath, log);
 
-            bool allPass = sent1 && sent2 && hasClaude && hasGemini && hOk && preservesOriginal && uOk && cleanlyRemoved && geoOk;
+            bool allPass = sent1 && sent2 && sent3 && sent4
+                && hasClaude && hasGemini && hasAgy && hasPerm && hasInbox
+                && hOk && preservesOriginal && uOk && cleanlyRemoved
+                && agyOk && agyValid && agyUnOk && agyCleaned
+                && geoOk;
             DisposeServices();
             return allPass ? 0 : 1;
         }
@@ -299,6 +340,15 @@ public partial class App : System.Windows.Application
         _theme?.Dispose();
         try { _instanceMutex?.ReleaseMutex(); } catch { }
         _instanceMutex?.Dispose();
+    }
+
+    private static int FindFreeLocalPort()
+    {
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        return port;
     }
 
     private static bool HasArg(string[] args, string flag)

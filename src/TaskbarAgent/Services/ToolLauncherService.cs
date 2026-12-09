@@ -82,7 +82,7 @@ public sealed class ToolLauncherService
         }
 
         // 3. IDEs — STRICTLY installed only (PATH + standard dirs + sibling tool dirs + registry)
-        AddIfFound(tools, "ide-antigravity", "Antigravity", ToolCategory.Ide, ProviderKind.Gemini,
+        AddIfFound(tools, "ide-antigravity", "Antigravity", ToolCategory.Ide, ProviderKind.Antigravity,
             ResolveCommand("antigravity",
                 Path.Combine(localAppData, "Programs", "Antigravity", "Antigravity.exe"),
                 Path.Combine(localAppData, "Programs", "antigravity", "Antigravity.exe")));

@@ -198,6 +198,15 @@ internal static class Win32Native
     [DllImport("dwmapi.dll")]
     public static extern int DwmSetWindowAttribute(nint hwnd, int attr, ref int attrValue, int attrSize);
 
+    [DllImport("user32.dll")]
+    public static extern nint GetDC(nint hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern int ReleaseDC(nint hWnd, nint hDC);
+
+    [DllImport("gdi32.dll")]
+    public static extern uint GetPixel(nint hdc, int nXPos, int nYPos);
+
     public static string GetWindowTitle(nint hWnd)
     {
         var sb = new StringBuilder(512);

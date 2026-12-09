@@ -10,6 +10,8 @@ namespace TaskbarAgent.Services;
 public sealed class TaskbarAnchorService
 {
     private readonly int _ownPid = Environment.ProcessId;
+    private System.Windows.Media.Color? _cachedTaskbarColor;
+    private DateTimeOffset _lastColorSampleUtc = DateTimeOffset.MinValue;
 
     public TaskbarGeometry QueryTaskbarGeometry()
     {
@@ -50,7 +52,25 @@ public sealed class TaskbarAnchorService
             if (trayHwnd != nint.Zero && Win32Native.GetWindowRect(trayHwnd, out var trayRect))
             {
                 geo.TrayRectPx = ToRect(trayRect);
+
+                // Measure Windows 10 News & Interests gap between ReBarWindow32 and TrayNotifyWnd
+                var rebarHwnd = Win32Native.FindWindowExW(tbHwnd, nint.Zero, "ReBarWindow32", null);
+                int gapPx = 0;
+                if (rebarHwnd != nint.Zero && Win32Native.GetWindowRect(rebarHwnd, out var rebarRect))
+                    gapPx = Math.Max(0, trayRect.Left - rebarRect.Right);
+
+                bool feedsRegEnabled = IsWindowsFeedsEnabled();
+                geo.IsFeedsWidgetVisible = !geo.IsVertical && (feedsRegEnabled || gapPx >= (int)(105 * geo.DpiScale));
+                geo.FeedsSlotWidthDip = gapPx > 0 ? Math.Min(260, gapPx / geo.DpiScale) : (feedsRegEnabled ? 226 : 0);
             }
+
+            // Sample real taskbar background pixel every ~3s so Windows 10 weather cover blends seamlessly
+            if (DateTimeOffset.UtcNow - _lastColorSampleUtc > TimeSpan.FromSeconds(3))
+            {
+                _cachedTaskbarColor = SampleTaskbarPixelColor(tbRect);
+                _lastColorSampleUtc = DateTimeOffset.UtcNow;
+            }
+            geo.SampledTaskbarColor = _cachedTaskbarColor;
 
             // Detect if taskbar is currently slid off-screen by Auto-Hide
             if (geo.IsAutoHide && geo.MonitorBoundsPx.Width > 0)
@@ -115,33 +135,45 @@ public sealed class TaskbarAnchorService
         bool isWin11,
         double desiredLengthDip,
         double manualOffsetX,
-        double manualOffsetY)
+        double manualOffsetY,
+        bool coverWeatherWidget = true)
     {
         double scale = geo.DpiScale > 0 ? geo.DpiScale : 1.0;
         var tbDip = ScaleToDip(geo.TaskbarRectPx, scale);
         var trayDip = geo.TrayRectPx.Width > 0 ? ScaleToDip(geo.TrayRectPx, scale) : Rect.Empty;
 
-        double pad = isWin11 ? 4.0 : 2.0;
+        // Windows 10 taskbar tiles sit flush across the full 40px taskbar height; Windows 11 floats inside with 4px padding
+        double pad = isWin11 ? 4.0 : 0.0;
 
         if (!geo.IsVertical)
         {
-            double height = Math.Clamp(tbDip.Height - (pad * 2), 28, 44);
-            double width = Math.Clamp(desiredLengthDip, 148, Math.Max(220, tbDip.Width * 0.34));
+            double height = isWin11
+                ? Math.Clamp(tbDip.Height - (pad * 2), 28, 44)
+                : Math.Clamp(tbDip.Height, 32, 48);
+
+            double effectiveLen = desiredLengthDip;
+            if (!isWin11 && coverWeatherWidget && geo.IsFeedsWidgetVisible &&
+                mode is IslandPositionMode.AutoWeatherSlot or IslandPositionMode.NearTray)
+            {
+                effectiveLen = Math.Max(effectiveLen, Math.Min(256, Math.Max(226, geo.FeedsSlotWidthDip + 4)));
+            }
+
+            double width = Math.Clamp(effectiveLen, 148, Math.Max(240, tbDip.Width * 0.34));
             double top = tbDip.Top + Math.Round((tbDip.Height - height) / 2.0);
 
             double left = mode switch
             {
                 IslandPositionMode.StartEdge => tbDip.Left + (isWin11 ? 10 : 54),
                 IslandPositionMode.Center => tbDip.Left + Math.Round((tbDip.Width - width) / 2.0),
-                IslandPositionMode.NearTray => ComputeNearTrayX(tbDip, trayDip, width),
+                IslandPositionMode.NearTray => ComputeNearTrayX(tbDip, trayDip, width, isWin11),
                 IslandPositionMode.Manual => Math.Clamp(tbDip.Left + manualOffsetX, tbDip.Left + 4, tbDip.Right - width - 4),
-                _ => // AutoWeatherSlot: matches Windows 11 Widgets (left when centered) & Windows 10 News/Weather (left of tray)
+                _ => // AutoWeatherSlot: matches Windows 11 Widgets (left when centered) & Windows 10 News/Weather (flush left of tray)
                     (isWin11 && geo.IsCenteredWin11)
                         ? tbDip.Left + 10
-                        : ComputeNearTrayX(tbDip, trayDip, width)
+                        : ComputeNearTrayX(tbDip, trayDip, width, isWin11)
             };
 
-            left = Math.Clamp(left, tbDip.Left + 4, Math.Max(tbDip.Left + 4, tbDip.Right - width - 4));
+            left = Math.Clamp(left, tbDip.Left + 2, Math.Max(tbDip.Left + 2, tbDip.Right - width - 2));
             return new Rect(Math.Round(left), Math.Round(top), Math.Round(width), Math.Round(height));
         }
         else
@@ -163,7 +195,12 @@ public sealed class TaskbarAnchorService
         }
     }
 
-    public Rect ComputeFlyoutBoundsDip(TaskbarGeometry geo, Rect islandBoundsDip, double flyoutWidthDip, double flyoutHeightDip)
+    public Rect ComputeFlyoutBoundsDip(
+        TaskbarGeometry geo,
+        Rect islandBoundsDip,
+        double flyoutWidthDip,
+        double flyoutHeightDip,
+        bool isWin11 = true)
     {
         double scale = geo.DpiScale > 0 ? geo.DpiScale : 1.0;
         var monDip = geo.MonitorBoundsPx.Width > 0
@@ -171,15 +208,18 @@ public sealed class TaskbarAnchorService
             : new Rect(0, 0, SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight);
         var tbDip = ScaleToDip(geo.TaskbarRectPx, scale);
 
-        const double gap = 10.0;
-        const double edgeMargin = 10.0;
+        // Windows 10 flyouts dock flush against the taskbar; Windows 11 floats cleanly with a 10px gap
+        double gap = isWin11 ? 10.0 : 0.0;
+        double edgeMargin = isWin11 ? 10.0 : 0.0;
 
         double left, top;
 
         switch (geo.Edge)
         {
             case TaskbarEdge.Top:
-                left = islandBoundsDip.Left + (islandBoundsDip.Width - flyoutWidthDip) / 2.0;
+                left = isWin11
+                    ? islandBoundsDip.Left + (islandBoundsDip.Width - flyoutWidthDip) / 2.0
+                    : islandBoundsDip.Right - flyoutWidthDip;
                 top = tbDip.Bottom + gap;
                 break;
 
@@ -194,7 +234,9 @@ public sealed class TaskbarAnchorService
                 break;
 
             default: // Bottom
-                left = islandBoundsDip.Left + (islandBoundsDip.Width - flyoutWidthDip) / 2.0;
+                left = isWin11
+                    ? islandBoundsDip.Left + (islandBoundsDip.Width - flyoutWidthDip) / 2.0
+                    : islandBoundsDip.Right - flyoutWidthDip;
                 top = tbDip.Top - flyoutHeightDip - gap;
                 break;
         }
@@ -246,11 +288,53 @@ public sealed class TaskbarAnchorService
         }
     }
 
-    private static double ComputeNearTrayX(Rect tbDip, Rect trayDip, double width)
+    private static double ComputeNearTrayX(Rect tbDip, Rect trayDip, double width, bool isWin11)
     {
-        if (!trayDip.IsEmpty && trayDip.Left > tbDip.Left + width + 16)
-            return trayDip.Left - width - 8;
+        double rightGap = isWin11 ? 8.0 : 2.0;
+        if (!trayDip.IsEmpty && trayDip.Left > tbDip.Left + width + 12)
+            return trayDip.Left - width - rightGap;
         return tbDip.Right - width - 210;
+    }
+
+    private static bool IsWindowsFeedsEnabled()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Feeds", false);
+            if (key?.GetValue("ShellFeedsTaskbarViewMode") is int mode)
+                return mode is 0 or 1;
+        }
+        catch { }
+        return false;
+    }
+
+    private static System.Windows.Media.Color? SampleTaskbarPixelColor(Win32Native.RECT tbRect)
+    {
+        try
+        {
+            if (tbRect.Width < 120 || tbRect.Height < 12) return null;
+            nint hdc = Win32Native.GetDC(nint.Zero);
+            if (hdc == nint.Zero) return null;
+            try
+            {
+                int sx = tbRect.Left + Math.Clamp(tbRect.Width / 2, 64, tbRect.Width - 12);
+                int sy = tbRect.Top + 2;
+                uint px = Win32Native.GetPixel(hdc, sx, sy);
+                if (px == 0xFFFFFFFF) return null;
+                byte r = (byte)(px & 0xFF);
+                byte g = (byte)((px >> 8) & 0xFF);
+                byte b = (byte)((px >> 16) & 0xFF);
+                return System.Windows.Media.Color.FromRgb(r, g, b);
+            }
+            finally
+            {
+                Win32Native.ReleaseDC(nint.Zero, hdc);
+            }
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static double ComputeAboveTrayY(Rect tbDip, Rect trayDip, double height)

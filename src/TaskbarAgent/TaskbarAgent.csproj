@@ -2,7 +2,8 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework Condition="$([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '10.0.0'))">net10.0-windows</TargetFramework>
+    <TargetFramework Condition="'$(TargetFramework)' == ''">net8.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
@@ -11,10 +12,22 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>TaskbarAgent</AssemblyName>
     <RootNamespace>TaskbarAgent</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Product>Taskbar Agent</Product>
     <Description>Minimalist Dynamic Island on the Windows Taskbar for AI CLIs, Desktop Apps, and IDEs.</Description>
     <SuppressTfmSupportBuildWarnings>true</SuppressTfmSupportBuildWarnings>
   </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TaskbarAgent.Hook\TaskbarAgent.Hook.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <!-- Copy lightweight TaskbarAgent.Hook binaries beside TaskbarAgent.exe so hooks start in ~35ms with clean stdout -->
+  <Target Name="CopyHookHelper" AfterTargets="Build">
+    <ItemGroup>
+      <HookFiles Include="..\TaskbarAgent.Hook\bin\$(Configuration)\$(TargetFramework)\TaskbarAgent.Hook.*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(HookFiles)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
 
 </Project>

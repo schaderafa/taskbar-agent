@@ -15,7 +15,13 @@ public sealed class LocalEventBridge : IDisposable
         WriteIndented = false
     };
 
+    public static string InboxDirectory { get; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "TaskbarAgent",
+        "inbox");
+
     private HttpListener? _listener;
+    private FileSystemWatcher? _inboxWatcher;
     private CancellationTokenSource? _cts;
     private Task? _listenTask;
     private readonly Func<IReadOnlyList<AgentSession>> _sessionsProvider;
@@ -35,6 +41,9 @@ public sealed class LocalEventBridge : IDisposable
         Stop();
         Port = port;
 
+        StartInboxWatcher();
+        DrainExistingInboxFiles();
+
         try
         {
             _listener = new HttpListener();
@@ -50,6 +59,7 @@ public sealed class LocalEventBridge : IDisposable
             IsRunning = false;
             _listener?.Close();
             _listener = null;
+            // File-inbox watcher remains active even if localhost port is occupied/restricted
             return false;
         }
     }
@@ -57,12 +67,70 @@ public sealed class LocalEventBridge : IDisposable
     public void Stop()
     {
         IsRunning = false;
+        try { _inboxWatcher?.Dispose(); } catch { }
+        _inboxWatcher = null;
         try { _cts?.Cancel(); } catch { }
         try { _listener?.Stop(); } catch { }
         try { _listener?.Close(); } catch { }
         _listener = null;
         _cts?.Dispose();
         _cts = null;
+    }
+
+    private void StartInboxWatcher()
+    {
+        try
+        {
+            Directory.CreateDirectory(InboxDirectory);
+            _inboxWatcher = new FileSystemWatcher(InboxDirectory, "*.json")
+            {
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.CreationTime | NotifyFilters.LastWrite,
+                EnableRaisingEvents = true
+            };
+            _inboxWatcher.Created += (_, e) => _ = Task.Run(() => ProcessInboxFileAsync(e.FullPath));
+            _inboxWatcher.Renamed += (_, e) => _ = Task.Run(() => ProcessInboxFileAsync(e.FullPath));
+        }
+        catch { }
+    }
+
+    private void DrainExistingInboxFiles()
+    {
+        try
+        {
+            if (!Directory.Exists(InboxDirectory)) return;
+            foreach (var file in Directory.GetFiles(InboxDirectory, "*.json").OrderBy(File.GetCreationTimeUtc))
+            {
+                _ = Task.Run(() => ProcessInboxFileAsync(file));
+            }
+        }
+        catch { }
+    }
+
+    private async Task ProcessInboxFileAsync(string path)
+    {
+        for (int attempt = 0; attempt < 5; attempt++)
+        {
+            try
+            {
+                if (!File.Exists(path)) return;
+                var raw = await File.ReadAllTextAsync(path).ConfigureAwait(false);
+                try { File.Delete(path); } catch { }
+
+                var payload = ParseIncomingPayload(raw);
+                if (payload is not null)
+                    EventReceived?.Invoke(payload);
+                return;
+            }
+            catch (IOException)
+            {
+                await Task.Delay(35).ConfigureAwait(false);
+            }
+            catch
+            {
+                try { File.Delete(path); } catch { }
+                return;
+            }
+        }
     }
 
     private async Task ListenLoopAsync(CancellationToken ct)
@@ -144,12 +212,22 @@ public sealed class LocalEventBridge : IDisposable
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return null;
 
-            // Detect native Claude Code / Gemini CLI / Codex hook payloads first
+            if (string.IsNullOrWhiteSpace(providerHint) && TryGetString(root, "_providerHint", out var envHint))
+                providerHint = envHint;
+
+            // 1. Detect Antigravity camelCase lifecycle hooks (hookEventName)
+            if (TryGetString(root, "hookEventName", out var agyEvent))
+            {
+                return NormalizeAntigravityHook(root, agyEvent!);
+            }
+
+            // 2. Detect native Claude Code / Gemini CLI / Codex hook payloads
             if (TryGetString(root, "hook_event_name", out var hookEvent) || TryGetString(root, "type", out hookEvent))
             {
                 return NormalizeNativeHook(root, hookEvent!, providerHint);
             }
 
+            // 3. Direct HookEventPayload JSON
             var direct = JsonSerializer.Deserialize<HookEventPayload>(rawJson, JsonOptions);
             if (direct is not null)
             {
@@ -160,10 +238,130 @@ public sealed class LocalEventBridge : IDisposable
         }
         catch
         {
-            // Not JSON
+            // Ignore malformed JSON
         }
 
         return null;
+    }
+
+    private static HookEventPayload NormalizeAntigravityHook(JsonElement root, string hookEvent)
+    {
+        TryGetString(root, "conversationId", out var convId);
+        TryGetString(root, "cwd", out var cwd);
+        if (string.IsNullOrWhiteSpace(cwd) && root.TryGetProperty("workspacePaths", out var ws) && ws.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in ws.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(item.GetString()))
+                {
+                    cwd = item.GetString();
+                    break;
+                }
+            }
+        }
+
+        TryGetString(root, "lastUserInput", out var lastInput);
+        TryGetString(root, "error", out var errorMsg);
+        TryGetString(root, "terminationReason", out var termReason);
+
+        string? toolName = null;
+        string? toolSummary = null;
+        if (root.TryGetProperty("toolCall", out var tc) && tc.ValueKind == JsonValueKind.Object)
+        {
+            TryGetString(tc, "name", out toolName);
+            if (tc.TryGetProperty("args", out var argsEl) && argsEl.ValueKind == JsonValueKind.Object)
+            {
+                if (TryGetString(argsEl, "CommandLine", out var cmd))
+                    toolSummary = cmd;
+                else if (TryGetString(argsEl, "Path", out var path))
+                    toolSummary = $"{toolName}: {Path.GetFileName(path)}";
+                else if (TryGetString(argsEl, "query", out var query))
+                    toolSummary = $"{toolName}: {query}";
+            }
+        }
+
+        string state;
+        string headline;
+        string detail;
+
+        switch (hookEvent.Trim())
+        {
+            case "SessionStart":
+                state = "ready";
+                headline = "Pronto";
+                detail = "Antigravity conectado";
+                break;
+
+            case "PreInvocation":
+                state = "thinking";
+                headline = "Pensando";
+                detail = !string.IsNullOrWhiteSpace(lastInput) ? Truncate(lastInput, 60) : "Processando pedido...";
+                break;
+
+            case "PostToolUse":
+                if (!string.IsNullOrWhiteSpace(errorMsg))
+                {
+                    state = "error";
+                    headline = "Erro";
+                    detail = Truncate($"{toolName ?? "tool"}: {errorMsg}", 60);
+                }
+                else
+                {
+                    state = "runningtool";
+                    headline = FormatToolLabel(toolName);
+                    detail = Truncate(toolSummary ?? toolName ?? "Executando...", 60);
+                }
+                break;
+
+            case "PostInvocation":
+                state = "working";
+                headline = "Analisando";
+                detail = "Revisando resultado...";
+                break;
+
+            case "Stop":
+                if (termReason == "ERROR" || !string.IsNullOrWhiteSpace(errorMsg))
+                {
+                    state = "error";
+                    headline = "Erro";
+                    detail = Truncate(errorMsg ?? "Execução falhou", 60);
+                }
+                else if (termReason == "USER_CANCELED")
+                {
+                    state = "ready";
+                    headline = "Cancelado";
+                    detail = "Aguardando prompt";
+                }
+                else
+                {
+                    state = "done";
+                    headline = "Pronto";
+                    detail = "Aguardando prompt";
+                }
+                break;
+
+            default:
+                state = "working";
+                headline = "Trabalhando";
+                detail = Truncate(lastInput ?? hookEvent, 60);
+                break;
+        }
+
+        string? project = !string.IsNullOrWhiteSpace(cwd) ? Path.GetFileName(cwd.TrimEnd('\\', '/')) : "Antigravity";
+        string shortId = !string.IsNullOrWhiteSpace(convId) && convId.Length > 12 ? convId[..12] : (convId ?? "main");
+
+        return new HookEventPayload
+        {
+            SessionId = $"agy-{shortId}",
+            Provider = "antigravity",
+            Source = "Antigravity",
+            State = state,
+            Headline = headline,
+            Message = detail,
+            Tool = toolName,
+            Project = project,
+            Cwd = cwd
+        };
     }
 
     private static HookEventPayload NormalizeNativeHook(JsonElement root, string hookEvent, string? providerHint)
@@ -181,8 +379,11 @@ public sealed class LocalEventBridge : IDisposable
             TryGetString(root, "prompt", out msg);
         TryGetString(root, "notification_type", out var notifType);
 
+        string? toolDetail = ExtractClaudeToolDetail(root, toolName);
+
         var provider = providerHint?.ToLowerInvariant() switch
         {
+            "antigravity" => "antigravity",
             "gemini" => "gemini",
             "codex" => "codex",
             "chatgpt" => "chatgpt",
@@ -208,24 +409,33 @@ public sealed class LocalEventBridge : IDisposable
             case "PreToolUse":
             case "BeforeTool":
                 state = "runningtool";
-                headline = string.IsNullOrWhiteSpace(toolName) ? "Trabalhando" : toolName;
-                detail = string.IsNullOrWhiteSpace(toolName) ? "Executando..." : $"Usando {toolName}";
+                headline = FormatToolLabel(toolName);
+                detail = Truncate(toolDetail ?? (string.IsNullOrWhiteSpace(toolName) ? "Executando..." : $"Usando {toolName}"), 56);
                 break;
 
             case "PostToolUse":
             case "AfterTool":
                 state = "working";
                 headline = "Trabalhando";
-                detail = string.IsNullOrWhiteSpace(toolName) ? "Continuando..." : toolName;
+                detail = Truncate(toolDetail ?? (string.IsNullOrWhiteSpace(toolName) ? "Continuando..." : $"Analisando {toolName}"), 56);
+                break;
+
+            case "PermissionRequest":
+                state = "waitinginput";
+                headline = "Aprovação!";
+                detail = Truncate($"Permitir {toolDetail ?? toolName ?? "ação"}?", 56);
                 break;
 
             case "Notification":
-                bool needsInput = notifType is "permission_prompt" or "elicitation_dialog" or "idle_prompt"
+                bool isIdle = notifType is "idle_prompt";
+                bool needsInput = !isIdle && (notifType is "permission_prompt" or "elicitation_dialog"
                     || (msg?.Contains("permission", StringComparison.OrdinalIgnoreCase) ?? false)
-                    || (msg?.Contains("input", StringComparison.OrdinalIgnoreCase) ?? false);
+                    || (msg?.Contains("input", StringComparison.OrdinalIgnoreCase) ?? false));
                 state = needsInput ? "waitinginput" : "ready";
-                headline = needsInput ? "Aguardando" : "Aviso";
-                detail = string.IsNullOrWhiteSpace(msg) ? "Precisa da sua resposta" : Truncate(msg, 56);
+                headline = needsInput ? "Aprovação!" : "Pronto";
+                detail = string.IsNullOrWhiteSpace(msg)
+                    ? (needsInput ? "Precisa da sua confirmação" : "Aguardando prompt")
+                    : Truncate(msg, 56);
                 break;
 
             case "Stop":
@@ -265,6 +475,7 @@ public sealed class LocalEventBridge : IDisposable
             Provider = provider,
             Source = provider switch
             {
+                "antigravity" => "Antigravity",
                 "gemini" => "Gemini CLI",
                 "codex" => "Codex CLI",
                 _ => "Claude Code"
@@ -278,20 +489,59 @@ public sealed class LocalEventBridge : IDisposable
         };
     }
 
-    public static async Task<bool> SendEventAsync(HookEventPayload payload, int port = 47821)
+    private static string? ExtractClaudeToolDetail(JsonElement root, string? toolName)
+    {
+        if (!root.TryGetProperty("tool_input", out var ti) || ti.ValueKind != JsonValueKind.Object)
+            return null;
+
+        if (TryGetString(ti, "command", out var cmd))
+            return string.IsNullOrWhiteSpace(toolName) ? cmd : $"{toolName}: {cmd}";
+        if (TryGetString(ti, "file_path", out var file) || TryGetString(ti, "path", out file))
+            return string.IsNullOrWhiteSpace(toolName) ? Path.GetFileName(file) : $"{toolName}: {Path.GetFileName(file)}";
+        if (TryGetString(ti, "pattern", out var pat))
+            return string.IsNullOrWhiteSpace(toolName) ? pat : $"{toolName}: {pat}";
+        return null;
+    }
+
+    private static string FormatToolLabel(string? toolName) => (toolName ?? string.Empty).ToLowerInvariant() switch
+    {
+        "bash" or "run_command" or "powershell" => "Terminal",
+        "edit" or "edit_file" or "write" or "write_file" => "Editando",
+        "read" or "read_file" or "view_file" => "Lendo",
+        "grep" or "glob" or "search_web" => "Buscando",
+        "browser" => "Browser",
+        "" => "Executando",
+        _ => toolName!
+    };
+
+    public static void WriteInboxFallback(string rawJson)
     {
         try
         {
+            Directory.CreateDirectory(InboxDirectory);
+            string id = $"{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}_{Guid.NewGuid():N}";
+            string tmp = Path.Combine(InboxDirectory, id + ".tmp");
+            string dst = Path.Combine(InboxDirectory, id + ".json");
+            File.WriteAllText(tmp, rawJson);
+            File.Move(tmp, dst, overwrite: true);
+        }
+        catch { }
+    }
+
+    public static async Task<bool> SendEventAsync(HookEventPayload payload, int port = 47821)
+    {
+        var json = JsonSerializer.Serialize(payload, JsonOptions);
+        try
+        {
             using var client = new HttpClient { Timeout = TimeSpan.FromMilliseconds(1200) };
-            var json = JsonSerializer.Serialize(payload, JsonOptions);
             using var content = new StringContent(json, Encoding.UTF8, "application/json");
             using var resp = await client.PostAsync($"http://127.0.0.1:{port}/event", content).ConfigureAwait(false);
-            return resp.IsSuccessStatusCode;
+            if (resp.IsSuccessStatusCode) return true;
         }
-        catch
-        {
-            return false;
-        }
+        catch { }
+
+        WriteInboxFallback(json);
+        return false;
     }
 
     public static async Task<bool> SendOpenRequestAsync(int port = 47821)
@@ -315,12 +565,22 @@ public sealed class LocalEventBridge : IDisposable
             using var client = new HttpClient { Timeout = TimeSpan.FromMilliseconds(1200) };
             using var content = new StringContent(rawJson, Encoding.UTF8, "application/json");
             using var resp = await client.PostAsync($"http://127.0.0.1:{port}/hook?provider={Uri.EscapeDataString(providerHint)}", content).ConfigureAwait(false);
-            return resp.IsSuccessStatusCode;
+            if (resp.IsSuccessStatusCode) return true;
         }
-        catch
+        catch { }
+
+        // Fallback to inbox so sandboxed hooks never lose events
+        try
         {
-            return false;
+            var node = System.Text.Json.Nodes.JsonNode.Parse(rawJson) as System.Text.Json.Nodes.JsonObject;
+            if (node is not null)
+            {
+                node["_providerHint"] = providerHint;
+                WriteInboxFallback(node.ToJsonString());
+            }
         }
+        catch { }
+        return false;
     }
 
     private static async Task WriteJsonAsync(HttpListenerResponse response, int statusCode, object payload)
@@ -347,6 +607,7 @@ public sealed class LocalEventBridge : IDisposable
     private static string Truncate(string s, int max)
     {
         var clean = s.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        while (clean.Contains("  ")) clean = clean.Replace("  ", " ");
         return clean.Length <= max ? clean : clean[..(max - 1)] + "…";
     }
 

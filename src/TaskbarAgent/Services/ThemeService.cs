@@ -159,9 +159,9 @@ public sealed class ThemeService : IDisposable
             textMuted = MediaColor.FromRgb(0x6E, 0x6E, 0x6E);
         }
 
-        var islandRadius = isWin11 ? new CornerRadius(6) : new CornerRadius(2);
-        var flyoutRadius = isWin11 ? new CornerRadius(10) : new CornerRadius(2);
-        var controlRadius = isWin11 ? new CornerRadius(6) : new CornerRadius(2);
+        var islandRadius = isWin11 ? new CornerRadius(6) : new CornerRadius(0);
+        var flyoutRadius = isWin11 ? new CornerRadius(10) : new CornerRadius(0);
+        var controlRadius = isWin11 ? new CornerRadius(6) : new CornerRadius(0);
         var uiFont = isWin11
             ? new MediaFontFamily("Segoe UI Variable Text, Segoe UI")
             : new MediaFontFamily("Segoe UI");
@@ -227,6 +227,7 @@ public sealed class ThemeService : IDisposable
 
             // Provider restrained accents
             res["ClaudeAccentBrush"] = CreateFrozenBrush(MediaColor.FromRgb(0xD9, 0x77, 0x57));
+            res["AntigravityAccentBrush"] = CreateFrozenBrush(theme.IsDark ? MediaColor.FromRgb(0x9D, 0x7B, 0xFF) : MediaColor.FromRgb(0x6D, 0x28, 0xD9));
             res["GeminiAccentBrush"] = CreateFrozenBrush(theme.IsDark ? MediaColor.FromRgb(0x66, 0x9D, 0xF6) : MediaColor.FromRgb(0x1A, 0x73, 0xE8));
             res["OpenAiAccentBrush"] = CreateFrozenBrush(theme.IsDark ? MediaColor.FromRgb(0x2A, 0xB8, 0x8F) : MediaColor.FromRgb(0x0D, 0x8A, 0x6A));
             res["IdeAccentBrush"] = CreateFrozenBrush(theme.AccentColor);
@@ -242,6 +243,7 @@ public sealed class ThemeService : IDisposable
     public static MediaColor GetProviderColor(ProviderKind provider, bool isDark) => provider switch
     {
         ProviderKind.Claude => MediaColor.FromRgb(0xD9, 0x77, 0x57),
+        ProviderKind.Antigravity => isDark ? MediaColor.FromRgb(0x9D, 0x7B, 0xFF) : MediaColor.FromRgb(0x6D, 0x28, 0xD9),
         ProviderKind.Gemini => isDark ? MediaColor.FromRgb(0x66, 0x9D, 0xF6) : MediaColor.FromRgb(0x1A, 0x73, 0xE8),
         ProviderKind.ChatGpt or ProviderKind.Codex => isDark ? MediaColor.FromRgb(0x2A, 0xB8, 0x8F) : MediaColor.FromRgb(0x0D, 0x8A, 0x6A),
         ProviderKind.Ide => isDark ? MediaColor.FromRgb(0x60, 0xCD, 0xFF) : MediaColor.FromRgb(0x00, 0x67, 0xC0),

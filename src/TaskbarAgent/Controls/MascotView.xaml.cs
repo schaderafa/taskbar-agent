@@ -39,6 +39,16 @@ public partial class MascotView : System.Windows.Controls.UserControl
         set => SetValue(AgentStateProperty, value);
     }
 
+    public static readonly DependencyProperty BadgeCountProperty =
+        DependencyProperty.Register(nameof(BadgeCount), typeof(int), typeof(MascotView),
+            new PropertyMetadata(0, OnVisualPropChanged));
+
+    public int BadgeCount
+    {
+        get => (int)GetValue(BadgeCountProperty);
+        set => SetValue(BadgeCountProperty, value);
+    }
+
     public bool Animate
     {
         get => (bool)GetValue(AnimateProperty);
@@ -86,7 +96,7 @@ public partial class MascotView : System.Windows.Controls.UserControl
     private void ApplyVisuals(MediaColor? accentOverride = null)
     {
         ClaudeCanvas.Visibility = Provider == ProviderKind.Claude ? Visibility.Visible : Visibility.Collapsed;
-        GeminiCanvas.Visibility = Provider == ProviderKind.Gemini ? Visibility.Visible : Visibility.Collapsed;
+        GeminiCanvas.Visibility = Provider is ProviderKind.Gemini or ProviderKind.Antigravity ? Visibility.Visible : Visibility.Collapsed;
         OpenAiCanvas.Visibility = Provider is ProviderKind.ChatGpt or ProviderKind.Codex ? Visibility.Visible : Visibility.Collapsed;
         IdeCanvas.Visibility = Provider is ProviderKind.Ide or ProviderKind.System ? Visibility.Visible : Visibility.Collapsed;
 
@@ -111,7 +121,9 @@ public partial class MascotView : System.Windows.Controls.UserControl
         ClaudeEyeR.Fill = new SolidColorBrush(eyeColor);
 
         GeminiStar.Fill = brush;
-        GeminiSubStar.Fill = brush;
+        GeminiSubStar.Fill = Provider == ProviderKind.Antigravity
+            ? new SolidColorBrush(MediaColor.FromRgb(0x38, 0xBD, 0xF8))
+            : brush;
 
         OpenAiRing.Stroke = brush;
         OpenAiHex.Stroke = brush;
@@ -121,25 +133,38 @@ public partial class MascotView : System.Windows.Controls.UserControl
         IdeChevron.Stroke = brush;
         IdeCursor.Fill = brush;
 
-        // Status attention badge dot
+        // Windows 10/11 corner circular badge (Approval !, Error !, Done ✓, or multi-agent count like Weather badge)
         if (AgentState == AgentState.WaitingInput)
         {
-            StatusBadgeDot.Fill = new SolidColorBrush(MediaColor.FromRgb(0xF5, 0xB0, 0x41));
-            StatusBadgeDot.Visibility = Visibility.Visible;
+            StatusBadgeBorder.Background = new SolidColorBrush(MediaColor.FromRgb(0xFF, 0xB9, 0x00));
+            StatusBadgeText.Foreground = new SolidColorBrush(MediaColor.FromRgb(0x11, 0x11, 0x11));
+            StatusBadgeText.Text = "!";
+            StatusBadgeBorder.Visibility = Visibility.Visible;
         }
         else if (AgentState == AgentState.Error)
         {
-            StatusBadgeDot.Fill = new SolidColorBrush(MediaColor.FromRgb(0xE8, 0x5D, 0x5D));
-            StatusBadgeDot.Visibility = Visibility.Visible;
+            StatusBadgeBorder.Background = new SolidColorBrush(MediaColor.FromRgb(0xE8, 0x11, 0x23));
+            StatusBadgeText.Foreground = System.Windows.Media.Brushes.White;
+            StatusBadgeText.Text = "!";
+            StatusBadgeBorder.Visibility = Visibility.Visible;
+        }
+        else if (BadgeCount > 1)
+        {
+            StatusBadgeBorder.Background = new SolidColorBrush(accentOverride ?? MediaColor.FromRgb(0x00, 0x78, 0xD7));
+            StatusBadgeText.Foreground = System.Windows.Media.Brushes.White;
+            StatusBadgeText.Text = BadgeCount > 9 ? "9+" : BadgeCount.ToString();
+            StatusBadgeBorder.Visibility = Visibility.Visible;
         }
         else if (AgentState == AgentState.Done)
         {
-            StatusBadgeDot.Fill = new SolidColorBrush(MediaColor.FromRgb(0x3B, 0xC9, 0x83));
-            StatusBadgeDot.Visibility = Visibility.Visible;
+            StatusBadgeBorder.Background = new SolidColorBrush(MediaColor.FromRgb(0x16, 0xC6, 0x0C));
+            StatusBadgeText.Foreground = new SolidColorBrush(MediaColor.FromRgb(0x10, 0x10, 0x10));
+            StatusBadgeText.Text = "✓";
+            StatusBadgeBorder.Visibility = Visibility.Visible;
         }
         else
         {
-            StatusBadgeDot.Visibility = Visibility.Collapsed;
+            StatusBadgeBorder.Visibility = Visibility.Collapsed;
         }
     }
 
@@ -174,16 +199,17 @@ public partial class MascotView : System.Windows.Controls.UserControl
             {
                 ClaudeBounce.Y = Math.Sin(_tick * 1.4) * 1.1;
                 ResetClaudeLegs();
-                StatusBadgeDot.Opacity = 0.55 + 0.45 * Math.Sin(_tick * 2.2);
+                StatusBadgeBorder.Opacity = 0.55 + 0.45 * Math.Sin(_tick * 2.2);
             }
             else
             {
                 // Subtle calm idle breathing
                 ClaudeBounce.Y = Math.Sin(_tick * 0.45) * 0.4;
                 ResetClaudeLegs();
+                StatusBadgeBorder.Opacity = 1.0;
             }
         }
-        else if (Provider == ProviderKind.Gemini)
+        else if (Provider is ProviderKind.Gemini or ProviderKind.Antigravity)
         {
             if (isActive)
             {
@@ -198,7 +224,7 @@ public partial class MascotView : System.Windows.Controls.UserControl
                 double s = 0.95 + 0.08 * Math.Sin(_tick * 1.6);
                 GeminiScale.ScaleX = s;
                 GeminiScale.ScaleY = s;
-                StatusBadgeDot.Opacity = 0.55 + 0.45 * Math.Sin(_tick * 2.2);
+                StatusBadgeBorder.Opacity = 0.55 + 0.45 * Math.Sin(_tick * 2.2);
             }
             else
             {
@@ -207,6 +233,7 @@ public partial class MascotView : System.Windows.Controls.UserControl
                 GeminiScale.ScaleX = s;
                 GeminiScale.ScaleY = s;
                 GeminiSubStar.Opacity = 0.72;
+                StatusBadgeBorder.Opacity = 1.0;
             }
         }
         else if (Provider is ProviderKind.ChatGpt or ProviderKind.Codex)
@@ -218,11 +245,12 @@ public partial class MascotView : System.Windows.Controls.UserControl
             else if (isWaiting)
             {
                 OpenAiRotate.Angle = Math.Sin(_tick * 1.1) * 12.0;
-                StatusBadgeDot.Opacity = 0.55 + 0.45 * Math.Sin(_tick * 2.2);
+                StatusBadgeBorder.Opacity = 0.55 + 0.45 * Math.Sin(_tick * 2.2);
             }
             else
             {
                 OpenAiRotate.Angle = 0;
+                StatusBadgeBorder.Opacity = 1.0;
             }
         }
         else

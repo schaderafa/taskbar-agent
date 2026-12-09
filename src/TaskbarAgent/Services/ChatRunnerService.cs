@@ -130,19 +130,38 @@ public sealed class ChatRunnerService
                 return;
             }
 
-            var psi = BuildCliStartInfo(thread.Provider, cliPath, prompt.Trim(), cwd);
+            bool usedResume = !string.IsNullOrWhiteSpace(thread.ProviderSessionId);
+            var psi = BuildCliStartInfo(thread.Provider, cliPath, prompt.Trim(), cwd, thread.ProviderSessionId);
             using var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
-            var stdoutBuf = new StringBuilder();
+
+            var textChunks = new StringBuilder();
+            var rawFallback = new StringBuilder();
             var stderrBuf = new StringBuilder();
+            bool parsedAnyJson = false;
+            string? finalResultText = null;
 
             proc.OutputDataReceived += (_, e) =>
             {
                 if (e.Data is null) return;
-                stdoutBuf.AppendLine(e.Data);
-                assistantMsg.Content = stdoutBuf.ToString().TrimEnd();
-                var preview = e.Data.Trim();
-                if (!string.IsNullOrWhiteSpace(preview))
+                var line = e.Data.Trim();
+                if (string.IsNullOrEmpty(line)) return;
+
+                if (line.StartsWith('{') && TryHandleStreamJsonLine(
+                    line, thread, cwd, textChunks, ref finalResultText))
                 {
+                    parsedAnyJson = true;
+                    var current = textChunks.Length > 0 ? textChunks.ToString().TrimEnd() : (finalResultText ?? string.Empty);
+                    if (!string.IsNullOrEmpty(current))
+                        assistantMsg.Content = current;
+                    onStreamUpdate?.Invoke();
+                    return;
+                }
+
+                // Plain-text fallback for non-JSON CLI output
+                rawFallback.AppendLine(e.Data);
+                if (!parsedAnyJson)
+                {
+                    assistantMsg.Content = rawFallback.ToString().TrimEnd();
                     _sessions.UpsertChatSession(
                         thread.Id,
                         thread.Provider,
@@ -150,9 +169,9 @@ public sealed class ChatRunnerService
                         cwd,
                         AgentState.Working,
                         "Respondendo",
-                        preview.Length > 52 ? preview[..51] + "…" : preview);
+                        Truncate(line, 52));
+                    onStreamUpdate?.Invoke();
                 }
-                onStreamUpdate?.Invoke();
             };
 
             proc.ErrorDataReceived += (_, e) =>
@@ -174,11 +193,17 @@ public sealed class ChatRunnerService
             await proc.WaitForExitAsync(cts.Token).ConfigureAwait(false);
 
             assistantMsg.IsStreaming = false;
-            var finalOut = stdoutBuf.ToString().Trim();
+            var finalOut = parsedAnyJson
+                ? (textChunks.Length > 0 ? textChunks.ToString().Trim() : (finalResultText?.Trim() ?? string.Empty))
+                : rawFallback.ToString().Trim();
             var finalErr = stderrBuf.ToString().Trim();
 
             if (proc.ExitCode != 0 && string.IsNullOrWhiteSpace(finalOut))
             {
+                // Clear stale session id if --resume failed so next turn recovers cleanly
+                if (usedResume)
+                    thread.ProviderSessionId = null;
+
                 assistantMsg.IsError = true;
                 assistantMsg.Content = string.IsNullOrWhiteSpace(finalErr)
                     ? $"{thread.Provider} retornou código {proc.ExitCode}."
@@ -217,19 +242,150 @@ public sealed class ChatRunnerService
         }
     }
 
+    private bool TryHandleStreamJsonLine(
+        string line,
+        ChatThread thread,
+        string cwd,
+        StringBuilder textChunks,
+        ref string? finalResultText)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(line);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return false;
+
+            // Capture provider session/thread ID for multi-turn continuity (--resume)
+            if (TryGetString(root, "session_id", out var sid) || TryGetString(root, "thread_id", out sid))
+            {
+                if (!string.IsNullOrWhiteSpace(sid))
+                    thread.ProviderSessionId = sid;
+            }
+
+            TryGetString(root, "type", out var evType);
+
+            switch (evType)
+            {
+                case "system":
+                    return true;
+
+                case "assistant":
+                    if (root.TryGetProperty("message", out var msgEl) &&
+                        msgEl.TryGetProperty("content", out var contentArr) &&
+                        contentArr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var block in contentArr.EnumerateArray())
+                        {
+                            TryGetString(block, "type", out var bType);
+                            if (bType == "text" && TryGetString(block, "text", out var txt) && !string.IsNullOrEmpty(txt))
+                            {
+                                if (textChunks.Length > 0) textChunks.AppendLine();
+                                textChunks.Append(txt);
+                                _sessions.UpsertChatSession(
+                                    thread.Id, thread.Provider, thread.ProjectName, cwd,
+                                    AgentState.Working, "Respondendo", Truncate(txt, 52));
+                            }
+                            else if (bType == "tool_use" && TryGetString(block, "name", out var toolName))
+                            {
+                                string toolInfo = ExtractToolPreview(block, toolName!);
+                                _sessions.UpsertChatSession(
+                                    thread.Id, thread.Provider, thread.ProjectName, cwd,
+                                    AgentState.RunningTool, FormatToolVerb(toolName!), Truncate(toolInfo, 52));
+                            }
+                        }
+                    }
+                    return true;
+
+                case "stream_event":
+                    if (root.TryGetProperty("event", out var inner) &&
+                        inner.TryGetProperty("delta", out var delta) &&
+                        TryGetString(delta, "text", out var deltaText) &&
+                        !string.IsNullOrEmpty(deltaText))
+                    {
+                        textChunks.Append(deltaText);
+                        _sessions.UpsertChatSession(
+                            thread.Id, thread.Provider, thread.ProjectName, cwd,
+                            AgentState.Working, "Respondendo", Truncate(textChunks.ToString(), 52));
+                    }
+                    return true;
+
+                case "message":
+                    // Gemini CLI stream-json message chunk
+                    if (TryGetString(root, "role", out var role) && role == "assistant" &&
+                        TryGetString(root, "content", out var gemContent) && !string.IsNullOrEmpty(gemContent))
+                    {
+                        textChunks.Append(gemContent);
+                        _sessions.UpsertChatSession(
+                            thread.Id, thread.Provider, thread.ProjectName, cwd,
+                            AgentState.Working, "Respondendo", Truncate(gemContent, 52));
+                    }
+                    return true;
+
+                case "tool_use":
+                    if (TryGetString(root, "tool_name", out var gemTool) || TryGetString(root, "name", out gemTool))
+                    {
+                        _sessions.UpsertChatSession(
+                            thread.Id, thread.Provider, thread.ProjectName, cwd,
+                            AgentState.RunningTool, FormatToolVerb(gemTool!), gemTool!);
+                    }
+                    return true;
+
+                case "item.completed":
+                case "item.started":
+                    // Codex CLI exec --json events
+                    if (root.TryGetProperty("item", out var itemEl))
+                    {
+                        TryGetString(itemEl, "type", out var iType);
+                        if (iType == "agent_message" && TryGetString(itemEl, "text", out var codexText) && !string.IsNullOrEmpty(codexText))
+                        {
+                            if (textChunks.Length > 0) textChunks.AppendLine();
+                            textChunks.Append(codexText);
+                        }
+                        else if (iType == "command_execution" && TryGetString(itemEl, "command", out var codexCmd))
+                        {
+                            _sessions.UpsertChatSession(
+                                thread.Id, thread.Provider, thread.ProjectName, cwd,
+                                AgentState.RunningTool, "Terminal", Truncate(codexCmd!, 52));
+                        }
+                    }
+                    return true;
+
+                case "result":
+                    if (TryGetString(root, "result", out var resText) && !string.IsNullOrWhiteSpace(resText))
+                        finalResultText = resText;
+                    else if (TryGetString(root, "response", out var respText) && !string.IsNullOrWhiteSpace(respText))
+                        finalResultText = respText;
+                    return true;
+
+                default:
+                    // Valid JSON stream metadata line (e.g. user/tool_result/thread.started)
+                    return !string.IsNullOrWhiteSpace(evType);
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private string? ResolveExecutableForChat(ProviderKind provider)
     {
         return provider switch
         {
             ProviderKind.Claude => _launcher.ResolveCliPath(ProviderKind.Claude),
-            ProviderKind.Gemini => _launcher.ResolveCliPath(ProviderKind.Gemini),
+            ProviderKind.Gemini or ProviderKind.Antigravity => _launcher.ResolveCliPath(ProviderKind.Gemini),
             ProviderKind.Codex => _launcher.ResolveCliPath(ProviderKind.Codex),
             ProviderKind.ChatGpt => _launcher.ResolveCliPath(ProviderKind.Codex),
             _ => _launcher.ResolveCliPath(ProviderKind.Claude) ?? _launcher.ResolveCliPath(ProviderKind.Gemini)
         };
     }
 
-    private static ProcessStartInfo BuildCliStartInfo(ProviderKind provider, string cliPath, string prompt, string cwd)
+    private static ProcessStartInfo BuildCliStartInfo(
+        ProviderKind provider,
+        string cliPath,
+        string prompt,
+        string cwd,
+        string? resumeSessionId)
     {
         var ext = Path.GetExtension(cliPath).ToLowerInvariant();
         string fileName;
@@ -255,16 +411,38 @@ public sealed class ChatRunnerService
             case ProviderKind.Claude:
                 args.Add("-p");
                 args.Add(prompt);
+                args.Add("--output-format");
+                args.Add("stream-json");
+                args.Add("--verbose");
+                if (!string.IsNullOrWhiteSpace(resumeSessionId))
+                {
+                    args.Add("--resume");
+                    args.Add(resumeSessionId);
+                }
                 break;
 
             case ProviderKind.Gemini:
+            case ProviderKind.Antigravity:
                 args.Add("-p");
                 args.Add(prompt);
+                args.Add("--output-format");
+                args.Add("stream-json");
+                if (!string.IsNullOrWhiteSpace(resumeSessionId))
+                {
+                    args.Add("--resume");
+                    args.Add(resumeSessionId);
+                }
                 break;
 
             case ProviderKind.Codex:
             case ProviderKind.ChatGpt:
                 args.Add("exec");
+                if (!string.IsNullOrWhiteSpace(resumeSessionId))
+                {
+                    args.Add("resume");
+                    args.Add(resumeSessionId);
+                }
+                args.Add("--json");
                 args.Add(prompt);
                 break;
         }
@@ -286,6 +464,45 @@ public sealed class ChatRunnerService
             psi.ArgumentList.Add(a);
 
         return psi;
+    }
+
+    private static string ExtractToolPreview(JsonElement block, string toolName)
+    {
+        if (block.TryGetProperty("input", out var inp) && inp.ValueKind == JsonValueKind.Object)
+        {
+            if (TryGetString(inp, "command", out var cmd)) return $"{toolName}: {cmd}";
+            if (TryGetString(inp, "file_path", out var file) || TryGetString(inp, "path", out file))
+                return $"{toolName}: {Path.GetFileName(file)}";
+            if (TryGetString(inp, "pattern", out var pat)) return $"{toolName}: {pat}";
+        }
+        return toolName;
+    }
+
+    private static string FormatToolVerb(string toolName) => toolName.ToLowerInvariant() switch
+    {
+        "bash" or "run_command" or "powershell" => "Terminal",
+        "edit" or "write" or "edit_file" or "write_file" => "Editando",
+        "read" or "read_file" => "Lendo",
+        "grep" or "glob" => "Buscando",
+        _ => toolName
+    };
+
+    private static bool TryGetString(JsonElement obj, string name, out string? value)
+    {
+        if (obj.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.String)
+        {
+            value = prop.GetString();
+            return true;
+        }
+        value = null;
+        return false;
+    }
+
+    private static string Truncate(string s, int max)
+    {
+        var clean = s.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        while (clean.Contains("  ")) clean = clean.Replace("  ", " ");
+        return clean.Length <= max ? clean : clean[..(max - 1)] + "…";
     }
 
     private void Load()

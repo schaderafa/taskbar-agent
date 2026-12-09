@@ -306,6 +306,19 @@
                             </ComboBox>
                         </Grid>
 
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="154"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Estilo visual" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                            <ComboBox x:Name="ShellStyleCombo" Grid.Column="1" Style="{StaticResource MinimalComboStyle}" SelectionChanged="OnSettingComboChanged">
+                                <ComboBoxItem Content="Automático" Tag="Auto"/>
+                                <ComboBoxItem Content="Windows 10" Tag="Windows10"/>
+                                <ComboBoxItem Content="Windows 11" Tag="Windows11"/>
+                            </ComboBox>
+                        </Grid>
+
                         <Grid Margin="0,0,0,10">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
@@ -324,6 +337,16 @@
                         <DockPanel Margin="0,2,0,8">
                             <TextBlock Text="Abrir ao passar o mouse" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"/>
                             <CheckBox x:Name="HoverOpenCheck" DockPanel.Dock="Right" HorizontalAlignment="Right" Style="{StaticResource SwitchCheckBoxStyle}" Click="OnToggleSettingChanged"/>
+                        </DockPanel>
+
+                        <DockPanel Margin="0,0,0,8">
+                            <TextBlock Text="Cobrir Clima / Notícias (Win10)" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                            <CheckBox x:Name="CoverWeatherCheck" DockPanel.Dock="Right" HorizontalAlignment="Right" Style="{StaticResource SwitchCheckBoxStyle}" Click="OnToggleSettingChanged"/>
+                        </DockPanel>
+
+                        <DockPanel Margin="0,0,0,8">
+                            <TextBlock Text="Sons sutis (aprovação / concluído)" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                            <CheckBox x:Name="SubtleSoundsCheck" DockPanel.Dock="Right" HorizontalAlignment="Right" Style="{StaticResource SwitchCheckBoxStyle}" Click="OnToggleSettingChanged"/>
                         </DockPanel>
 
                         <DockPanel Margin="0,0,0,8">

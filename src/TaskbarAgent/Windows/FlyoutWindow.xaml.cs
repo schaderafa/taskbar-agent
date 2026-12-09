@@ -96,7 +96,7 @@ public partial class FlyoutWindow : Window
 
         RefreshAll();
 
-        var bounds = _anchor.ComputeFlyoutBoundsDip(geo, islandRectDip, Width, Height);
+        var bounds = _anchor.ComputeFlyoutBoundsDip(geo, islandRectDip, Width, Height, _theme.Current.IsWindows11);
         Left = bounds.Left;
         Top = bounds.Top;
 
@@ -164,6 +164,7 @@ public partial class FlyoutWindow : Window
         if (_hwnd != nint.Zero)
             Win32Native.ApplyDwmShellChrome(_hwnd, theme.IsDark, theme.IsWindows11, useAcrylic: false, theme.FlyoutBorder);
         OuterShell.CornerRadius = theme.FlyoutCornerRadius;
+        OuterShell.Margin = theme.IsWindows11 ? new Thickness(6) : new Thickness(0);
     }
 
     private void RefreshAll()
@@ -615,8 +616,11 @@ public partial class FlyoutWindow : Window
         try
         {
             SelectComboByTag(ThemeCombo, _settings.Current.Theme.ToString());
+            SelectComboByTag(ShellStyleCombo, _settings.Current.ShellStyle.ToString());
             SelectComboByTag(PositionCombo, _settings.Current.PositionMode.ToString());
             HoverOpenCheck.IsChecked = _settings.Current.OpenOnHover;
+            CoverWeatherCheck.IsChecked = _settings.Current.CoverWeatherWidget;
+            SubtleSoundsCheck.IsChecked = _settings.Current.EnableSubtleSounds;
             FullscreenCheck.IsChecked = _settings.Current.HideInFullscreen;
             StartupCheck.IsChecked = _settings.Current.StartWithWindows;
         }
@@ -797,7 +801,11 @@ public partial class FlyoutWindow : Window
         if (_suppressSelectionEvents || _activeThread is null) return;
         if (sender is System.Windows.Controls.RadioButton rb && rb.Tag is ProviderKind next)
         {
-            _activeThread.Provider = next;
+            if (_activeThread.Provider != next)
+            {
+                _activeThread.Provider = next;
+                _activeThread.ProviderSessionId = null;
+            }
             _settings.Update(s => s.DefaultChatProvider = next);
             UpdateChatPlaceholder();
             RenderChatMessages();
@@ -808,7 +816,10 @@ public partial class FlyoutWindow : Window
     {
         if (ChatPlaceholderText is null) return;
         var prov = _activeThread?.Provider ?? ProviderKind.Claude;
-        ChatPlaceholderText.Text = $"Pergunte ao {prov}...";
+        bool hasMemory = !string.IsNullOrWhiteSpace(_activeThread?.ProviderSessionId);
+        ChatPlaceholderText.Text = hasMemory
+            ? $"Continuar conversa com {prov}..."
+            : $"Pergunte ao {prov}...";
         ChatPlaceholderText.Visibility = string.IsNullOrEmpty(ChatInputBox.Text) ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -866,6 +877,8 @@ public partial class FlyoutWindow : Window
         {
             if (ThemeCombo.SelectedItem is ComboBoxItem ti && Enum.TryParse<AppThemeMode>(ti.Tag?.ToString(), out var tm))
                 s.Theme = tm;
+            if (ShellStyleCombo.SelectedItem is ComboBoxItem si && Enum.TryParse<ShellStyleMode>(si.Tag?.ToString(), out var sm))
+                s.ShellStyle = sm;
             if (PositionCombo.SelectedItem is ComboBoxItem pi && Enum.TryParse<IslandPositionMode>(pi.Tag?.ToString(), out var pm))
                 s.PositionMode = pm;
         });
@@ -877,6 +890,8 @@ public partial class FlyoutWindow : Window
         _settings.Update(s =>
         {
             s.OpenOnHover = HoverOpenCheck.IsChecked == true;
+            s.CoverWeatherWidget = CoverWeatherCheck.IsChecked == true;
+            s.EnableSubtleSounds = SubtleSoundsCheck.IsChecked == true;
             s.HideInFullscreen = FullscreenCheck.IsChecked == true;
             s.StartWithWindows = StartupCheck.IsChecked == true;
         });

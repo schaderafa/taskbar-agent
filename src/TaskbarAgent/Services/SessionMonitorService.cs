@@ -93,18 +93,27 @@ public sealed class SessionMonitorService : IDisposable
             ? payload.Project!
             : (!string.IsNullOrWhiteSpace(payload.Cwd) ? Path.GetFileName(payload.Cwd.TrimEnd('\\', '/')) : DefaultSourceName(provider));
 
+        _hookSessions.TryGetValue(id, out var prior);
+        bool wasActive = prior is not null && prior.IsActiveWork;
+        bool isActive = state is AgentState.Working or AgentState.Thinking or AgentState.RunningTool;
+        var startedAt = (wasActive && isActive && prior is not null)
+            ? prior.StartedWorkingAt
+            : (prior is not null && !isActive ? prior.StartedWorkingAt : DateTimeOffset.UtcNow);
+
         var session = new AgentSession
         {
             Id = id,
             Provider = provider,
             SourceName = string.IsNullOrWhiteSpace(payload.Source) ? DefaultSourceName(provider) : payload.Source!,
             ProjectName = string.IsNullOrWhiteSpace(projectName) ? DefaultSourceName(provider) : projectName,
-            ProjectPath = payload.Cwd ?? string.Empty,
+            ProjectPath = payload.Cwd ?? prior?.ProjectPath ?? string.Empty,
             State = state,
             Headline = string.IsNullOrWhiteSpace(payload.Headline) ? DefaultHeadline(state) : payload.Headline!,
             Detail = string.IsNullOrWhiteSpace(payload.Message) ? projectName : payload.Message!,
             ActiveTool = payload.Tool ?? string.Empty,
-            ProcessId = payload.Pid,
+            ProcessId = payload.Pid ?? prior?.ProcessId,
+            WindowHandle = prior?.WindowHandle ?? nint.Zero,
+            StartedWorkingAt = startedAt,
             UpdatedAt = DateTimeOffset.UtcNow,
             IsLiveProcess = true,
             IsFromHook = true
@@ -112,7 +121,14 @@ public sealed class SessionMonitorService : IDisposable
 
         _hookSessions[id] = session;
 
-        if (state is AgentState.WaitingInput or AgentState.Working or AgentState.Thinking or AgentState.RunningTool or AgentState.Done)
+        if (prior is not null || state is AgentState.WaitingInput or AgentState.Error)
+        {
+            var prevState = prior?.State ?? AgentState.Ready;
+            var elapsed = DateTimeOffset.UtcNow - (prior?.StartedWorkingAt ?? DateTimeOffset.UtcNow);
+            SoundService.NotifyTransition(prevState, state, elapsed, _settings.Current.EnableSubtleSounds);
+        }
+
+        if (state is AgentState.WaitingInput or AgentState.Working or AgentState.Thinking or AgentState.RunningTool or AgentState.Done or AgentState.Error)
         {
             lock (_sync) _selectedIndex = 0;
         }
@@ -130,6 +146,13 @@ public sealed class SessionMonitorService : IDisposable
         string detail)
     {
         var id = $"chat-{threadId}";
+        _chatSessions.TryGetValue(id, out var prior);
+        bool wasActive = prior is not null && prior.IsActiveWork;
+        bool isActive = state is AgentState.Working or AgentState.Thinking or AgentState.RunningTool;
+        var startedAt = (wasActive && isActive && prior is not null)
+            ? prior.StartedWorkingAt
+            : (prior is not null && !isActive ? prior.StartedWorkingAt : DateTimeOffset.UtcNow);
+
         _chatSessions[id] = new AgentSession
         {
             Id = id,
@@ -140,10 +163,14 @@ public sealed class SessionMonitorService : IDisposable
             State = state,
             Headline = headline,
             Detail = detail,
+            StartedWorkingAt = startedAt,
             UpdatedAt = DateTimeOffset.UtcNow,
-            IsLiveProcess = state is AgentState.Working or AgentState.Thinking or AgentState.RunningTool,
+            IsLiveProcess = isActive,
             IsFromBuiltInChat = true
         };
+
+        var prevState = prior?.State ?? AgentState.Ready;
+        SoundService.NotifyTransition(prevState, state, DateTimeOffset.UtcNow - startedAt, _settings.Current.EnableSubtleSounds);
 
         lock (_sync) _selectedIndex = 0;
         RefreshNow();
@@ -234,14 +261,7 @@ public sealed class SessionMonitorService : IDisposable
                     activeSessions.Add(s);
             }
 
-            var merged = activeSessions
-                .GroupBy(s => s.Id, StringComparer.OrdinalIgnoreCase)
-                .Select(g => g.OrderByDescending(x => x.IsFromHook || x.IsFromBuiltInChat).ThenByDescending(x => x.UpdatedAt).First())
-                .OrderByDescending(s => s.Priority)
-                .ThenByDescending(s => s.IsLiveProcess)
-                .ThenByDescending(s => s.UpdatedAt)
-                .Take(12)
-                .ToList();
+            var merged = MergeAndDeduplicateSessions(activeSessions);
 
             var orderedProjects = discoveredProjects.Values
                 .OrderByDescending(p => p.IsPinned)
@@ -463,7 +483,7 @@ public sealed class SessionMonitorService : IDisposable
             ["Code"] = ("VS Code", ProviderKind.Ide),
             ["Cursor"] = ("Cursor", ProviderKind.Ide),
             ["Windsurf"] = ("Windsurf", ProviderKind.Ide),
-            ["Antigravity"] = ("Antigravity", ProviderKind.Gemini),
+            ["Antigravity"] = ("Antigravity", ProviderKind.Antigravity),
             ["devenv"] = ("Visual Studio", ProviderKind.Ide),
             ["rider64"] = ("Rider", ProviderKind.Ide),
             ["idea64"] = ("IntelliJ", ProviderKind.Ide),
@@ -804,13 +824,95 @@ public sealed class SessionMonitorService : IDisposable
         };
     }
 
+    private static List<AgentSession> MergeAndDeduplicateSessions(List<AgentSession> rawSessions)
+    {
+        var dedupById = rawSessions
+            .GroupBy(s => s.Id, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.OrderByDescending(x => x.IsFromHook || x.IsFromBuiltInChat).ThenByDescending(x => x.UpdatedAt).First())
+            .ToList();
+
+        var richSessions = dedupById.Where(s => s.IsFromHook || s.IsFromBuiltInChat).ToList();
+        var passiveSessions = dedupById.Where(s => !s.IsFromHook && !s.IsFromBuiltInChat).ToList();
+        var absorbedPassiveIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // Attach live window handles onto hook/CLI sessions and suppress redundant passive duplicates
+        foreach (var rich in richSessions)
+        {
+            AgentSession? bestMatch = null;
+            int bestScore = 0;
+
+            foreach (var p in passiveSessions)
+            {
+                if (absorbedPassiveIds.Contains(p.Id)) continue;
+
+                int score = 0;
+                if (rich.ProcessId.HasValue && p.ProcessId.HasValue && rich.ProcessId.Value == p.ProcessId.Value)
+                    score += 100;
+
+                bool sameProvider = rich.Provider == p.Provider;
+                if (sameProvider)
+                    score += 45;
+
+                // Generic process fallback or untitled app window of the same provider should always merge
+                bool isGenericSameProvider = sameProvider
+                    && (p.Id.StartsWith("proc-", StringComparison.OrdinalIgnoreCase)
+                        || p.ProjectName.Equals(p.SourceName, StringComparison.OrdinalIgnoreCase));
+                if (isGenericSameProvider)
+                    score += 20;
+
+                bool sameProject = !string.IsNullOrWhiteSpace(rich.ProjectName)
+                    && !string.IsNullOrWhiteSpace(p.ProjectName)
+                    && (p.ProjectName.Equals(rich.ProjectName, StringComparison.OrdinalIgnoreCase)
+                        || p.Detail.Contains(rich.ProjectName, StringComparison.OrdinalIgnoreCase));
+                if (sameProject)
+                    score += 35;
+
+                // Match CLI hooks (Claude/Gemini/Codex) to open terminal or IDE windows in the same project
+                if (!sameProvider && p.WindowHandle != nint.Zero && sameProject && rich.Provider is ProviderKind.Claude or ProviderKind.Gemini or ProviderKind.Codex)
+                    score += 25;
+
+                if (p.WindowHandle != nint.Zero)
+                    score += 15;
+
+                if (score > bestScore && score >= 55)
+                {
+                    bestScore = score;
+                    bestMatch = p;
+                }
+            }
+
+            if (bestMatch is not null)
+            {
+                if (rich.WindowHandle == nint.Zero && bestMatch.WindowHandle != nint.Zero)
+                    rich.WindowHandle = bestMatch.WindowHandle;
+
+                // Absorb duplicate passive window/process entry if it represents the same agent provider
+                if (bestMatch.Provider == rich.Provider || bestMatch.Id.StartsWith("cli-", StringComparison.OrdinalIgnoreCase) || bestMatch.Id.StartsWith("term-", StringComparison.OrdinalIgnoreCase))
+                    absorbedPassiveIds.Add(bestMatch.Id);
+            }
+        }
+
+        // Also absorb process-only fallback when a real window session exists for the same provider
+        var result = richSessions
+            .Concat(passiveSessions.Where(p => !absorbedPassiveIds.Contains(p.Id)))
+            .OrderByDescending(s => s.Priority)
+            .ThenByDescending(s => s.IsFromHook || s.IsFromBuiltInChat)
+            .ThenByDescending(s => s.IsLiveProcess)
+            .ThenByDescending(s => s.UpdatedAt)
+            .Take(12)
+            .ToList();
+
+        return result;
+    }
+
     private static ProviderKind ParseProvider(string? raw) => raw?.Trim().ToLowerInvariant() switch
     {
         "claude" or "anthropic" => ProviderKind.Claude,
-        "gemini" or "google" or "antigravity" => ProviderKind.Gemini,
+        "antigravity" or "agy" => ProviderKind.Antigravity,
+        "gemini" or "google" => ProviderKind.Gemini,
         "chatgpt" or "openai" => ProviderKind.ChatGpt,
         "codex" => ProviderKind.Codex,
-        "ide" or "vscode" or "cursor" or "windsurf" => ProviderKind.Ide,
+        "ide" or "vscode" or "cursor" or "windsurf" or "terminal" => ProviderKind.Ide,
         _ => ProviderKind.Claude
     };
 
@@ -819,7 +921,7 @@ public sealed class SessionMonitorService : IDisposable
         "thinking" => AgentState.Thinking,
         "working" or "busy" or "running" or "editing" => AgentState.Working,
         "runningtool" or "tool" => AgentState.RunningTool,
-        "waitinginput" or "waiting" or "permission" or "input" => AgentState.WaitingInput,
+        "waitinginput" or "waiting" or "permission" or "approval" or "input" => AgentState.WaitingInput,
         "done" or "complete" or "completed" => AgentState.Done,
         "error" or "failed" => AgentState.Error,
         "idle" => AgentState.Idle,
@@ -829,6 +931,7 @@ public sealed class SessionMonitorService : IDisposable
     private static string DefaultSourceName(ProviderKind p) => p switch
     {
         ProviderKind.Claude => "Claude Code",
+        ProviderKind.Antigravity => "Antigravity",
         ProviderKind.Gemini => "Gemini CLI",
         ProviderKind.ChatGpt => "ChatGPT",
         ProviderKind.Codex => "Codex CLI",

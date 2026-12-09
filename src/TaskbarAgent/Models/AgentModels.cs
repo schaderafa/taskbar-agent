@@ -6,6 +6,7 @@ namespace TaskbarAgent.Models;
 public enum ProviderKind
 {
     Claude,
+    Antigravity,
     Gemini,
     ChatGpt,
     Codex,
@@ -83,10 +84,13 @@ public sealed class AgentSession
     public int? ProcessId { get; set; }
     [JsonIgnore]
     public nint WindowHandle { get; set; }
+    public DateTimeOffset StartedWorkingAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
     public bool IsLiveProcess { get; set; }
     public bool IsFromHook { get; set; }
     public bool IsFromBuiltInChat { get; set; }
+
+    public bool IsActiveWork => State is AgentState.Working or AgentState.Thinking or AgentState.RunningTool;
 
     public int Priority => State switch
     {
@@ -103,6 +107,7 @@ public sealed class AgentSession
     public string ProviderLabel => Provider switch
     {
         ProviderKind.Claude => "Claude",
+        ProviderKind.Antigravity => "Antigravity",
         ProviderKind.Gemini => "Gemini",
         ProviderKind.ChatGpt => "ChatGPT",
         ProviderKind.Codex => "Codex",
@@ -205,6 +210,8 @@ public sealed class AppSettings
     public IslandPositionMode PositionMode { get; set; } = IslandPositionMode.AutoWeatherSlot;
     public bool OpenOnHover { get; set; } = true;
     public bool HideInFullscreen { get; set; } = true;
+    public bool CoverWeatherWidget { get; set; } = true;
+    public bool EnableSubtleSounds { get; set; } = true;
     public bool StartWithWindows { get; set; } = false;
     public int BridgePort { get; set; } = 47821;
     public double ManualOffsetX { get; set; } = 16;
@@ -229,4 +236,7 @@ public sealed class TaskbarGeometry
     public System.Windows.Rect MonitorBoundsPx { get; set; }
     public System.Windows.Rect WorkAreaPx { get; set; }
     public double DpiScale { get; set; } = 1.0;
+    public bool IsFeedsWidgetVisible { get; set; }
+    public double FeedsSlotWidthDip { get; set; }
+    public System.Windows.Media.Color? SampledTaskbarColor { get; set; }
 }
