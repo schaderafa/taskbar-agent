@@ -5,6 +5,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 using TaskbarAgent.Controls;
 using TaskbarAgent.Models;
 using TaskbarAgent.Native;
@@ -13,6 +14,7 @@ using Forms = System.Windows.Forms;
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 using MediaColor = System.Windows.Media.Color;
 using MediaFontFamily = System.Windows.Media.FontFamily;
+using MediaSize = System.Windows.Size;
 using Orientation = System.Windows.Controls.Orientation;
 
 namespace TaskbarAgent.Windows;
@@ -27,14 +29,30 @@ public partial class FlyoutWindow : Window
     private readonly ChatRunnerService _chat;
     private readonly HookManagerService _hooks;
 
+    private readonly DispatcherTimer _hoverCloseTimer;
+
     private ChatThread? _activeThread;
+    private TaskbarGeometry? _lastGeo;
+    private Rect _lastIslandRectDip;
     private bool _suppressSelectionEvents;
+    private bool _suppressAutoHide;
     private bool _isOpen;
+    private bool _openedByHover;
     private bool _settingsOpen;
     private nint _hwnd;
+    private long _lastDeactivatedHideTickMs;
+    private string _lastRenderedSessionsSig = string.Empty;
+    private bool _toolsRefreshInFlight;
 
     public event Action<bool>? OpenStateChanged;
+    public Func<bool>? IsTriggerHovered { get; set; }
+
     public bool IsFlyoutOpen => _isOpen;
+    public bool IsOpenedByHover => _openedByHover;
+    public bool IsSettingsOpen => _settingsOpen;
+
+    public bool WasJustDismissedByDeactivation(int cooldownMs = 320)
+        => (Environment.TickCount64 - _lastDeactivatedHideTickMs) <= cooldownMs;
 
     public FlyoutWindow(
         SettingsService settings,
@@ -54,6 +72,15 @@ public partial class FlyoutWindow : Window
         _chat = chat;
         _hooks = hooks;
 
+        // NN/g hover-exit grace period (380ms) so hover-opened previews never stick open
+        _hoverCloseTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(380) };
+        _hoverCloseTimer.Tick += (_, _) =>
+        {
+            _hoverCloseTimer.Stop();
+            if (_isOpen && _openedByHover && !IsMouseOver && !(IsTriggerHovered?.Invoke() ?? false))
+                HideFlyout();
+        };
+
         SourceInitialized += (_, _) =>
         {
             _hwnd = new WindowInteropHelper(this).Handle;
@@ -63,117 +90,347 @@ public partial class FlyoutWindow : Window
 
         Deactivated += (_, _) =>
         {
-            if (_isOpen) HideFlyout();
+            if (_isOpen && !_suppressAutoHide)
+            {
+                _lastDeactivatedHideTickMs = Environment.TickCount64;
+                HideFlyout();
+            }
+        };
+
+        MouseEnter += (_, _) => _hoverCloseTimer.Stop();
+        MouseLeave += (_, _) =>
+        {
+            if (_isOpen && _openedByHover)
+                _hoverCloseTimer.Start();
+        };
+        PreviewMouseDown += (_, _) =>
+        {
+            // Interacting inside a hover-preview promotes it to interactive pinned flyout
+            if (_openedByHover)
+            {
+                _openedByHover = false;
+                _hoverCloseTimer.Stop();
+                Activate();
+            }
         };
 
         PreviewKeyDown += (_, e) =>
         {
             if (e.Key == Key.Escape)
             {
-                if (_settingsOpen)
-                {
-                    _settingsOpen = false;
-                    TabAgents.IsChecked = true;
-                    UpdateVisibleTab();
-                }
-                else
-                {
-                    HideFlyout();
-                }
+                HandleEscapeKey();
                 e.Handled = true;
             }
         };
 
-        _theme.ThemeChanged += t => Dispatcher.BeginInvoke(() => ApplyDwm(t));
-        _sessions.StateChanged += () => Dispatcher.BeginInvoke(RefreshLiveViews);
-        _chat.ThreadsChanged += () => Dispatcher.BeginInvoke(RefreshChatView);
+        _theme.ThemeChanged += t => Dispatcher.BeginInvoke(() =>
+        {
+            ApplyDwm(t);
+            if (_isOpen) UpdateAdaptiveSizeAndPosition();
+        });
+        _sessions.StateChanged += () => Dispatcher.BeginInvoke(() =>
+        {
+            if (!_isOpen) return;
+            RefreshProjectPicker();
+            RefreshLiveViews(force: false);
+        });
+        _chat.ThreadsChanged += () => Dispatcher.BeginInvoke(() =>
+        {
+            if (_isOpen && ChatView.Visibility == Visibility.Visible)
+                RefreshChatView();
+        });
     }
 
-    public void ShowAnchored(TaskbarGeometry geo, Rect islandRectDip, int? selectTab = null)
+    public void HandleEscapeKey()
     {
+        if (_settingsOpen)
+        {
+            _settingsOpen = false;
+            _suppressSelectionEvents = true;
+            TabAgents.IsChecked = true;
+            _suppressSelectionEvents = false;
+            UpdateVisibleTab();
+        }
+        else
+        {
+            HideFlyout();
+        }
+    }
+
+    public void NotifyTriggerHoverExited()
+    {
+        if (_isOpen && _openedByHover && !IsMouseOver)
+        {
+            _hoverCloseTimer.Stop();
+            _hoverCloseTimer.Start();
+        }
+    }
+
+    /// <summary>
+    /// Pre-creates the Win32 HWND + DWM backdrop off-screen at idle startup so even the
+    /// very first user click opens the flyout instantaneously (&lt; 40ms).
+    /// </summary>
+    public void PrewarmHandle()
+    {
+        if (_hwnd != nint.Zero) return;
+        try
+        {
+            _ = new WindowInteropHelper(this).EnsureHandle();
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// Simulates deactivation hide (used by automated E2E tests to verify bounce resistance).
+    /// </summary>
+    public void SimulateDeactivatedHide()
+    {
+        if (_isOpen && !_suppressAutoHide)
+        {
+            _lastDeactivatedHideTickMs = Environment.TickCount64;
+            HideFlyout();
+        }
+    }
+
+    public void ShowAnchored(TaskbarGeometry geo, Rect islandRectDip, int? selectTab = null, bool openedByHover = false)
+    {
+        _lastGeo = geo;
+        _lastIslandRectDip = islandRectDip;
+        _hoverCloseTimer.Stop();
+
+        bool wasAlreadyOpen = _isOpen;
+        _openedByHover = openedByHover && !wasAlreadyOpen;
+
         if (selectTab.HasValue)
-            SelectTab(selectTab.Value);
+            SelectTab(selectTab.Value, refreshNow: false);
 
-        RefreshAll();
-
-        var bounds = _anchor.ComputeFlyoutBoundsDip(geo, islandRectDip, Width, Height, _theme.Current.IsWindows11);
-        Left = bounds.Left;
-        Top = bounds.Top;
+        // Fast lazy refresh: ONLY refresh the visible tab + lightweight project picker (<15ms, zero UI freeze!)
+        RefreshProjectPicker();
+        RefreshCurrentVisibleTab(force: true);
+        UpdateAdaptiveSizeAndPosition();
 
         _isOpen = true;
         OpenStateChanged?.Invoke(true);
 
-        Show();
-        Activate();
+        if (wasAlreadyOpen)
+        {
+            if (!openedByHover) Activate();
+            if (ChatView.Visibility == Visibility.Visible) ChatInputBox.Focus();
+            return;
+        }
 
+        // Fluent 2 Motion: 175ms Fast-Out Slow-In enter, FillBehavior.Stop (zero HoldEnd lock & zero 1-frame flash!)
         double startX = geo.Edge == TaskbarEdge.Left ? -10 : (geo.Edge == TaskbarEdge.Right ? 10 : 0);
         double startY = geo.Edge == TaskbarEdge.Top ? -10 : (geo.Edge == TaskbarEdge.Bottom ? 10 : 0);
 
-        SlideTransform.X = startX;
-        SlideTransform.Y = startY;
-        OuterShell.Opacity = 0.0;
+        SlideTransform.BeginAnimation(TranslateTransform.XProperty, null);
+        SlideTransform.BeginAnimation(TranslateTransform.YProperty, null);
+        OuterShell.BeginAnimation(OpacityProperty, null);
+
+        SlideTransform.X = 0;
+        SlideTransform.Y = 0;
+        OuterShell.Opacity = 1.0;
 
         var ease = new QuarticEase { EasingMode = EasingMode.EaseOut };
-        var dur = new Duration(TimeSpan.FromMilliseconds(180));
-        SlideTransform.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(startX, 0, dur) { EasingFunction = ease });
-        SlideTransform.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(startY, 0, dur) { EasingFunction = ease });
-        OuterShell.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, dur) { EasingFunction = ease });
+        var dur = new Duration(TimeSpan.FromMilliseconds(175));
+        SlideTransform.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(startX, 0, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
+        SlideTransform.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(startY, 0, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
+        OuterShell.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
+
+        // Honor non-focus-stealing hover preview
+        ShowActivated = !openedByHover;
+        Show();
+        if (!openedByHover)
+        {
+            Activate();
+            if (ChatView.Visibility == Visibility.Visible)
+                ChatInputBox.Focus();
+        }
     }
 
     public void HideFlyout()
     {
+        _hoverCloseTimer.Stop();
         if (!_isOpen) return;
         _isOpen = false;
+        _openedByHover = false;
+
+        SlideTransform.BeginAnimation(TranslateTransform.XProperty, null);
+        SlideTransform.BeginAnimation(TranslateTransform.YProperty, null);
+        OuterShell.BeginAnimation(OpacityProperty, null);
+
         Hide();
         OpenStateChanged?.Invoke(false);
     }
 
-    public void SelectTab(int tabIndex)
+    public void SelectTab(int tabIndex, bool refreshNow = true)
     {
-        _settingsOpen = tabIndex == 3;
-        if (_settingsOpen)
+        _suppressSelectionEvents = true;
+        try
         {
-            TabAgents.IsChecked = false;
-            TabChat.IsChecked = false;
-            TabTools.IsChecked = false;
-        }
-        else
-        {
-            switch (tabIndex)
+            _settingsOpen = tabIndex == 3;
+            if (_settingsOpen)
             {
-                case 0: TabAgents.IsChecked = true; break;
-                case 1: TabChat.IsChecked = true; break;
-                case 2: TabTools.IsChecked = true; break;
+                TabAgents.IsChecked = false;
+                TabChat.IsChecked = false;
+                TabTools.IsChecked = false;
+            }
+            else
+            {
+                TabAgents.IsChecked = tabIndex == 0;
+                TabChat.IsChecked = tabIndex == 1;
+                TabTools.IsChecked = tabIndex == 2;
             }
         }
-        UpdateVisibleTab();
+        finally
+        {
+            _suppressSelectionEvents = false;
+        }
+
+        UpdateVisibleTab(refreshNow);
     }
 
     public void PrepareForSnapshot(int tabIndex, ShellThemeSnapshot theme)
     {
+        _lastGeo = new TaskbarGeometry
+        {
+            Edge = TaskbarEdge.Bottom,
+            TaskbarRectPx = new Rect(0, 1032, 1920, 48),
+            MonitorBoundsPx = new Rect(0, 0, 1920, 1080),
+            DpiScale = 1.0
+        };
+        _lastIslandRectDip = new Rect(1500, 1032, 220, 40);
+
         ApplyDwm(theme);
-        RefreshAll();
-        SelectTab(tabIndex);
+        RefreshProjectPicker();
+        SelectTab(tabIndex, refreshNow: true);
+        UpdateAdaptiveSizeAndPosition(theme.IsWindows11);
+
+        SlideTransform.BeginAnimation(TranslateTransform.XProperty, null);
+        SlideTransform.BeginAnimation(TranslateTransform.YProperty, null);
+        OuterShell.BeginAnimation(OpacityProperty, null);
         SlideTransform.X = 0;
         SlideTransform.Y = 0;
         OuterShell.Opacity = 1.0;
+    }
+
+    /// <summary>
+    /// Content-adaptive flyout sizing (Fluent Design + Apple HIG): eliminates dead empty voids
+    /// while keeping bottom/edge anchor rock-solid against the taskbar.
+    /// </summary>
+    public void UpdateAdaptiveSizeAndPosition(bool? isWin11Override = null)
+    {
+        bool isWin11 = isWin11Override ?? _theme.Current.IsWindows11;
+        double outerPad = isWin11 ? 12.0 : 0.0; // OuterShell Margin=6 on Win11, 0 on Win10
+
+        double targetWidth = ChatView.Visibility == Visibility.Visible ? 380 : 360;
+        if (isWin11) targetWidth += outerPad;
+
+        double maxH = _lastGeo is not null
+            ? _anchor.GetMaxFlyoutHeightDip(_lastGeo, isWin11)
+            : 480;
+
+        double contentWidth = targetWidth - outerPad - 2;
+        double chromeHeight = 90; // Top bar (~44) + 3-tab bar (~40) + borders
+
+        double bodyHeight;
+        if (AgentsView.Visibility == Visibility.Visible)
+        {
+            AgentsListPanel.Measure(new MediaSize(contentWidth - 28, double.PositiveInfinity));
+            bodyHeight = Math.Max(82, AgentsListPanel.DesiredSize.Height + 22);
+        }
+        else if (ChatView.Visibility == Visibility.Visible)
+        {
+            bool hasMsgs = _activeThread is not null && _activeThread.Messages.Count > 0;
+            if (!hasMsgs)
+            {
+                bodyHeight = 198; // Compact welcoming composer (no 480px empty void!)
+            }
+            else
+            {
+                ChatMessagesPanel.Measure(new MediaSize(contentWidth - 28, double.PositiveInfinity));
+                double msgsH = ChatMessagesPanel.DesiredSize.Height + 16;
+                // Provider bar (~38) + ThreadBar (~34) + Composer (~58)
+                bodyHeight = Math.Clamp(132 + msgsH, 270, maxH - chromeHeight - outerPad);
+            }
+        }
+        else if (ToolsView.Visibility == Visibility.Visible)
+        {
+            if (ToolsView.Content is UIElement toolsContent)
+            {
+                toolsContent.Measure(new MediaSize(contentWidth - 28, double.PositiveInfinity));
+                bodyHeight = Math.Max(150, toolsContent.DesiredSize.Height + 24);
+            }
+            else
+            {
+                bodyHeight = 260;
+            }
+        }
+        else
+        {
+            // SettingsView
+            if (SettingsView.Content is UIElement settingsContent)
+            {
+                settingsContent.Measure(new MediaSize(contentWidth - 28, double.PositiveInfinity));
+                bodyHeight = Math.Max(220, settingsContent.DesiredSize.Height + 26);
+            }
+            else
+            {
+                bodyHeight = 320;
+            }
+        }
+
+        double targetHeight = Math.Clamp(Math.Ceiling(chromeHeight + bodyHeight + outerPad), 174, maxH);
+
+        Width = targetWidth;
+        Height = targetHeight;
+
+        if (_lastGeo is not null)
+        {
+            var bounds = _anchor.ComputeFlyoutBoundsDip(_lastGeo, _lastIslandRectDip, targetWidth, targetHeight, isWin11);
+            Left = bounds.Left;
+            Top = bounds.Top;
+            Width = bounds.Width;
+            Height = bounds.Height;
+        }
     }
 
     private void ApplyDwm(ShellThemeSnapshot theme)
     {
         if (_hwnd != nint.Zero)
             Win32Native.ApplyDwmShellChrome(_hwnd, theme.IsDark, theme.IsWindows11, useAcrylic: false, theme.FlyoutBorder);
+
         OuterShell.CornerRadius = theme.FlyoutCornerRadius;
-        OuterShell.Margin = theme.IsWindows11 ? new Thickness(6) : new Thickness(0);
+        if (theme.IsWindows11)
+        {
+            OuterShell.Margin = new Thickness(6);
+            OuterShell.Effect = new System.Windows.Media.Effects.DropShadowEffect
+            {
+                Color = Colors.Black,
+                BlurRadius = 10,
+                ShadowDepth = 2,
+                Direction = 270,
+                Opacity = 0.24
+            };
+        }
+        else
+        {
+            // Crisp flush Windows 10 shell flyout (no clipped shadow overhead!)
+            OuterShell.Margin = new Thickness(0);
+            OuterShell.Effect = null;
+        }
     }
 
-    private void RefreshAll()
+    private void RefreshCurrentVisibleTab(bool force)
     {
-        RefreshProjectPicker();
-        RefreshLiveViews();
-        RefreshChatView();
-        RefreshToolsView();
-        RefreshSettingsView();
+        if (_settingsOpen || SettingsView.Visibility == Visibility.Visible)
+            RefreshSettingsView();
+        else if (AgentsView.Visibility == Visibility.Visible)
+            RefreshLiveViews(force);
+        else if (ChatView.Visibility == Visibility.Visible)
+            RefreshChatView();
+        else if (ToolsView.Visibility == Visibility.Visible)
+            RefreshToolsView(allowAsyncRefresh: true);
     }
 
     private void RefreshProjectPicker()
@@ -197,12 +454,20 @@ public partial class FlyoutWindow : Window
         }
     }
 
-    private void RefreshLiveViews()
+    private void RefreshLiveViews(bool force)
     {
         var sessions = _sessions.GetSessions();
         var primary = _sessions.GetPrimarySession();
         int unread = _sessions.GetUnreadNotificationCount();
         TabAgents.Content = unread > 0 ? $"Avisos ({unread})" : "Avisos";
+
+        // Diff guard: NEVER clear/recreate visual buttons while unchanged (prevents swallowing clicks!)
+        var sig = string.Join("|", sessions.Select(s =>
+            $"{s.Id}:{(int)s.State}:{s.Headline}:{s.Detail}:{s.UnreadNotification}:{s.WindowHandle != nint.Zero}"))
+            + $"#{primary.Id}#{unread}";
+        if (!force && sig == _lastRenderedSessionsSig)
+            return;
+        _lastRenderedSessionsSig = sig;
 
         AgentsListPanel.Children.Clear();
 
@@ -214,62 +479,66 @@ public partial class FlyoutWindow : Window
                 Background = (System.Windows.Media.Brush)FindResource("FlyoutElevatedBrush"),
                 BorderBrush = (System.Windows.Media.Brush)FindResource("FlyoutBorderBrush"),
                 BorderThickness = new Thickness(1),
-                Padding = new Thickness(14, 16, 14, 16),
-                Margin = new Thickness(0, 6, 0, 0)
+                Padding = new Thickness(12, 12, 12, 12),
+                Margin = new Thickness(0, 2, 0, 0)
             };
             var emptyStack = new StackPanel();
             emptyStack.Children.Add(new TextBlock
             {
                 Text = "Tudo tranquilo",
-                FontSize = 13,
+                FontSize = 12.5,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = (System.Windows.Media.Brush)FindResource("TextPrimaryBrush")
             });
             emptyStack.Children.Add(new TextBlock
             {
-                Text = "Avisos de conclusão, erro e pedidos de aprovação dos seus agentes aparecerão aqui no lugar de popups.",
+                Text = "Avisos de conclusão, erro e aprovação aparecem aqui no lugar de popups.",
                 FontSize = 11.5,
                 TextWrapping = TextWrapping.Wrap,
                 Foreground = (System.Windows.Media.Brush)FindResource("TextMutedBrush"),
-                Margin = new Thickness(0, 4, 0, 0)
+                Margin = new Thickness(0, 3, 0, 0)
             });
             emptyBox.Child = emptyStack;
             AgentsListPanel.Children.Add(emptyBox);
-            return;
         }
-
-        bool hasDismissable = sessions.Any(s => s.IsActionableAlert);
-        if (hasDismissable)
+        else
         {
-            var bar = new DockPanel { Margin = new Thickness(2, 0, 2, 8) };
-            var clearBtn = new System.Windows.Controls.Button
+            bool hasDismissable = sessions.Any(s => s.IsActionableAlert);
+            if (hasDismissable)
             {
-                Style = (Style)FindResource("GhostButtonStyle"),
-                Content = "Limpar avisos",
-                FontSize = 11,
-                Foreground = (System.Windows.Media.Brush)FindResource("AccentTextBrush"),
-                Padding = new Thickness(6, 2, 6, 2)
-            };
-            clearBtn.Click += (_, _) => _sessions.DismissAllNotifications();
-            DockPanel.SetDock(clearBtn, Dock.Right);
-            bar.Children.Add(clearBtn);
+                var bar = new DockPanel { Margin = new Thickness(2, 0, 2, 6) };
+                var clearBtn = new System.Windows.Controls.Button
+                {
+                    Style = (Style)FindResource("GhostButtonStyle"),
+                    Content = "Limpar avisos",
+                    FontSize = 11,
+                    Foreground = (System.Windows.Media.Brush)FindResource("AccentTextBrush"),
+                    Padding = new Thickness(6, 2, 6, 2)
+                };
+                clearBtn.Click += (_, _) => _sessions.DismissAllNotifications();
+                DockPanel.SetDock(clearBtn, Dock.Right);
+                bar.Children.Add(clearBtn);
 
-            bar.Children.Add(new TextBlock
+                bar.Children.Add(new TextBlock
+                {
+                    Text = unread > 0 ? $"{unread} aviso(s) pendente(s)" : "Em andamento",
+                    FontSize = 11,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = (System.Windows.Media.Brush)FindResource("TextMutedBrush"),
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                AgentsListPanel.Children.Add(bar);
+            }
+
+            foreach (var s in sessions)
             {
-                Text = unread > 0 ? $"{unread} aviso(s) pendente(s)" : "Em andamento",
-                FontSize = 11,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = (System.Windows.Media.Brush)FindResource("TextMutedBrush"),
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            AgentsListPanel.Children.Add(bar);
+                bool isSelected = string.Equals(s.Id, primary.Id, StringComparison.OrdinalIgnoreCase);
+                AgentsListPanel.Children.Add(BuildSessionRow(s, isSelected));
+            }
         }
 
-        foreach (var s in sessions)
-        {
-            bool isSelected = string.Equals(s.Id, primary.Id, StringComparison.OrdinalIgnoreCase);
-            AgentsListPanel.Children.Add(BuildSessionRow(s, isSelected));
-        }
+        if (_isOpen && AgentsView.Visibility == Visibility.Visible)
+            UpdateAdaptiveSizeAndPosition();
     }
 
     private UIElement BuildSessionRow(AgentSession session, bool isPrimary)
@@ -320,7 +589,7 @@ public partial class FlyoutWindow : Window
         Grid.SetColumn(mascot, 1);
         grid.Children.Add(mascot);
 
-        var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 8, 6, 8) };
+        var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 7, 6, 7) };
 
         var titleText = session.SourceName;
         var stateSuffix = $" · {session.Headline}";
@@ -350,7 +619,7 @@ public partial class FlyoutWindow : Window
             textStack.Children.Add(new TextBlock
             {
                 Text = sub,
-                FontSize = 11,
+                FontSize = 11.2,
                 Foreground = (System.Windows.Media.Brush)FindResource("TextSecondaryBrush"),
                 TextWrapping = TextWrapping.Wrap,
                 MaxHeight = 32,
@@ -376,7 +645,8 @@ public partial class FlyoutWindow : Window
                 Style = (Style)FindResource("FlatButtonStyle"),
                 Content = "Focar",
                 FontSize = 11,
-                Padding = new Thickness(8, 3, 8, 3),
+                MinHeight = 26,
+                Padding = new Thickness(9, 3, 9, 3),
                 VerticalAlignment = VerticalAlignment.Center
             };
             focusBtn.Click += (_, e) =>
@@ -391,14 +661,17 @@ public partial class FlyoutWindow : Window
 
         if (session.IsActionableAlert)
         {
+            // Minimum 26x26 hit target per WCAG 2.2 SC 2.5.8
             var dismissBtn = new System.Windows.Controls.Button
             {
                 Style = (Style)FindResource("GhostButtonStyle"),
                 Content = "✕",
-                FontSize = 10.5,
-                Foreground = (System.Windows.Media.Brush)FindResource("TextMutedBrush"),
-                Padding = new Thickness(6, 3, 6, 3),
-                Margin = new Thickness(2, 0, 0, 0),
+                FontSize = 11,
+                MinWidth = 26,
+                MinHeight = 26,
+                Foreground = (System.Windows.Media.Brush)FindResource("TextSecondaryBrush"),
+                Padding = new Thickness(4, 2, 4, 2),
+                Margin = new Thickness(3, 0, 0, 0),
                 ToolTip = "Dispensar aviso",
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -456,11 +729,9 @@ public partial class FlyoutWindow : Window
                 _activeThread = threads.First(t => t.Id == _activeThread.Id);
             }
 
-            // Ensure active thread uses an installed provider if empty
             if (_activeThread.Messages.Count == 0 && installedProviders.Count > 0 && !installedProviders.Contains(_activeThread.Provider))
                 _activeThread.Provider = defaultProv;
 
-            // Dynamically build provider pills ONLY for installed CLIs!
             InstalledProvidersPanel.Children.Clear();
             foreach (var prov in installedProviders)
             {
@@ -479,7 +750,6 @@ public partial class FlyoutWindow : Window
 
             OpenProviderBtn.Visibility = installedProviders.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
-            // Auto-hide thread dropdown when there's only 1 empty thread
             bool showThreadBar = threads.Count > 1 || _activeThread.Messages.Count > 0;
             ThreadBar.Visibility = showThreadBar ? Visibility.Visible : Visibility.Collapsed;
             ThreadCombo.ItemsSource = threads;
@@ -507,7 +777,7 @@ public partial class FlyoutWindow : Window
             var empty = new StackPanel
             {
                 HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
-                Margin = new Thickness(0, 96, 0, 20)
+                Margin = new Thickness(0, 18, 0, 14)
             };
 
             var mascot = new MascotView
@@ -515,10 +785,10 @@ public partial class FlyoutWindow : Window
                 Provider = prov,
                 AgentState = AgentState.Ready,
                 Animate = true,
-                Width = 28,
-                Height = 23,
+                Width = 26,
+                Height = 22,
                 HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
-                Margin = new Thickness(0, 0, 0, 8)
+                Margin = new Thickness(0, 0, 0, 6)
             };
             mascot.ApplyTheme(_theme.Current.IsDark, _theme.Current.AccentColor);
             empty.Children.Add(mascot);
@@ -532,67 +802,99 @@ public partial class FlyoutWindow : Window
             });
 
             ChatMessagesPanel.Children.Add(empty);
-            return;
         }
-
-        foreach (var msg in _activeThread.Messages)
+        else
         {
-            bool isUser = msg.Role == "user";
-            var bubble = new Border
+            foreach (var msg in _activeThread.Messages)
             {
-                CornerRadius = _theme.Current.ControlCornerRadius,
-                Background = isUser
-                    ? (System.Windows.Media.Brush)FindResource("AccentSubtleBrush")
-                    : (System.Windows.Media.Brush)FindResource("FlyoutElevatedBrush"),
-                BorderBrush = msg.IsError
-                    ? (System.Windows.Media.Brush)FindResource("ErrorAccentBrush")
-                    : (isUser ? System.Windows.Media.Brushes.Transparent : (System.Windows.Media.Brush)FindResource("FlyoutBorderBrush")),
-                BorderThickness = new Thickness(1),
-                Padding = new Thickness(10, 7, 10, 7),
-                Margin = isUser ? new Thickness(42, 0, 0, 8) : new Thickness(0, 0, 20, 8),
-                HorizontalAlignment = isUser ? System.Windows.HorizontalAlignment.Right : System.Windows.HorizontalAlignment.Stretch
-            };
-
-            var stack = new StackPanel();
-            if (!isUser)
-            {
-                stack.Children.Add(new TextBlock
+                bool isUser = msg.Role == "user";
+                var bubble = new Border
                 {
-                    Text = msg.IsStreaming ? $"{_activeThread.Provider}..." : _activeThread.Provider.ToString(),
-                    FontSize = 10.5,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = new SolidColorBrush(ThemeService.GetProviderColor(_activeThread.Provider, _theme.Current.IsDark)),
-                    Margin = new Thickness(0, 0, 0, 3)
+                    CornerRadius = _theme.Current.ControlCornerRadius,
+                    Background = isUser
+                        ? (System.Windows.Media.Brush)FindResource("AccentSubtleBrush")
+                        : (System.Windows.Media.Brush)FindResource("FlyoutElevatedBrush"),
+                    BorderBrush = msg.IsError
+                        ? (System.Windows.Media.Brush)FindResource("ErrorAccentBrush")
+                        : (isUser ? System.Windows.Media.Brushes.Transparent : (System.Windows.Media.Brush)FindResource("FlyoutBorderBrush")),
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(10, 7, 10, 7),
+                    Margin = isUser ? new Thickness(42, 0, 0, 8) : new Thickness(0, 0, 20, 8),
+                    HorizontalAlignment = isUser ? System.Windows.HorizontalAlignment.Right : System.Windows.HorizontalAlignment.Stretch
+                };
+
+                var stack = new StackPanel();
+                if (!isUser)
+                {
+                    stack.Children.Add(new TextBlock
+                    {
+                        Text = msg.IsStreaming ? $"{_activeThread.Provider}..." : _activeThread.Provider.ToString(),
+                        FontSize = 10.5,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = new SolidColorBrush(ThemeService.GetProviderColor(_activeThread.Provider, _theme.Current.IsDark)),
+                        Margin = new Thickness(0, 0, 0, 3)
+                    });
+                }
+
+                stack.Children.Add(new System.Windows.Controls.TextBox
+                {
+                    Text = string.IsNullOrEmpty(msg.Content) && msg.IsStreaming ? "Pensando..." : msg.Content,
+                    IsReadOnly = true,
+                    BorderThickness = new Thickness(0),
+                    Background = System.Windows.Media.Brushes.Transparent,
+                    Foreground = msg.IsError
+                        ? (System.Windows.Media.Brush)FindResource("ErrorAccentBrush")
+                        : (System.Windows.Media.Brush)FindResource("TextPrimaryBrush"),
+                    FontFamily = (MediaFontFamily)FindResource("UiFontFamily"),
+                    FontSize = 12,
+                    TextWrapping = TextWrapping.Wrap,
+                    Padding = new Thickness(0)
                 });
+
+                bubble.Child = stack;
+                ChatMessagesPanel.Children.Add(bubble);
             }
 
-            stack.Children.Add(new System.Windows.Controls.TextBox
-            {
-                Text = string.IsNullOrEmpty(msg.Content) && msg.IsStreaming ? "Pensando..." : msg.Content,
-                IsReadOnly = true,
-                BorderThickness = new Thickness(0),
-                Background = System.Windows.Media.Brushes.Transparent,
-                Foreground = msg.IsError
-                    ? (System.Windows.Media.Brush)FindResource("ErrorAccentBrush")
-                    : (System.Windows.Media.Brush)FindResource("TextPrimaryBrush"),
-                FontFamily = (MediaFontFamily)FindResource("UiFontFamily"),
-                FontSize = 12,
-                TextWrapping = TextWrapping.Wrap,
-                Padding = new Thickness(0)
-            });
-
-            bubble.Child = stack;
-            ChatMessagesPanel.Children.Add(bubble);
+            ChatScroll.ScrollToEnd();
         }
 
-        ChatScroll.ScrollToEnd();
+        if (_isOpen && ChatView.Visibility == Visibility.Visible)
+            UpdateAdaptiveSizeAndPosition();
     }
 
-    private void RefreshToolsView()
+    private void RefreshToolsView(bool allowAsyncRefresh = false)
     {
-        // Strictly ONLY installed tools — zero gray uninstalled items!
-        var tools = _launcher.GetTools(forceRefresh: true).Where(t => t.IsInstalled).ToList();
+        // Use cached tools immediately on UI thread (0ms freeze!) and optionally refresh in background
+        var tools = _launcher.GetTools(forceRefresh: false).Where(t => t.IsInstalled).ToList();
+        PopulateToolsUi(tools);
 
+        if (allowAsyncRefresh && !_toolsRefreshInFlight)
+        {
+            _toolsRefreshInFlight = true;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    var fresh = _launcher.GetTools(forceRefresh: true).Where(t => t.IsInstalled).ToList();
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        if (_isOpen && ToolsView.Visibility == Visibility.Visible)
+                        {
+                            PopulateToolsUi(fresh);
+                            UpdateAdaptiveSizeAndPosition();
+                        }
+                    });
+                }
+                finally
+                {
+                    _toolsRefreshInFlight = false;
+                }
+            });
+        }
+    }
+
+    private void PopulateToolsUi(List<DetectedTool> tools)
+    {
         var clis = tools.Where(x => x.Category == ToolCategory.Cli).OrderByDescending(x => x.IsRunning).ToList();
         var apps = tools.Where(x => x.Category == ToolCategory.App).OrderByDescending(x => x.IsRunning).ToList();
         var ides = tools.Where(x => x.Category == ToolCategory.Ide).OrderByDescending(x => x.IsRunning).ToList();
@@ -661,8 +963,7 @@ public partial class FlyoutWindow : Window
             {
                 _sessions.SetActiveProject(p.Path);
                 RefreshProjectPicker();
-                RefreshToolsView();
-                RenderChatMessages();
+                RefreshToolsView(allowAsyncRefresh: false);
                 UpdateChatPlaceholder();
             };
             ProjectsListPanel.Children.Add(row);
@@ -795,7 +1096,7 @@ public partial class FlyoutWindow : Window
         };
     }
 
-    private void UpdateVisibleTab()
+    private void UpdateVisibleTab(bool refreshNow = true)
     {
         if (ChatView is null) return;
         SettingsView.Visibility = _settingsOpen ? Visibility.Visible : Visibility.Collapsed;
@@ -807,30 +1108,46 @@ public partial class FlyoutWindow : Window
             ? (System.Windows.Media.Brush)FindResource("FlyoutControlHoverBrush")
             : System.Windows.Media.Brushes.Transparent;
 
-        if (ChatView.Visibility == Visibility.Visible) ChatInputBox.Focus();
+        if (refreshNow)
+        {
+            RefreshCurrentVisibleTab(force: true);
+            if (_isOpen)
+                UpdateAdaptiveSizeAndPosition();
+        }
+
+        if (_isOpen && !_openedByHover && ChatView.Visibility == Visibility.Visible)
+            ChatInputBox.Focus();
     }
 
     private void OnNavTabChecked(object sender, RoutedEventArgs e)
     {
+        if (_suppressSelectionEvents) return;
         _settingsOpen = false;
-        UpdateVisibleTab();
+        UpdateVisibleTab(refreshNow: true);
     }
 
     private void OnToggleSettingsClick(object sender, RoutedEventArgs e)
     {
         _settingsOpen = !_settingsOpen;
-        if (_settingsOpen)
+        _suppressSelectionEvents = true;
+        try
         {
-            TabAgents.IsChecked = false;
-            TabChat.IsChecked = false;
-            TabTools.IsChecked = false;
-            RefreshSettingsView();
+            if (_settingsOpen)
+            {
+                TabAgents.IsChecked = false;
+                TabChat.IsChecked = false;
+                TabTools.IsChecked = false;
+            }
+            else if (TabAgents.IsChecked != true && TabChat.IsChecked != true && TabTools.IsChecked != true)
+            {
+                TabAgents.IsChecked = true;
+            }
         }
-        else if (TabAgents.IsChecked != true && TabChat.IsChecked != true && TabTools.IsChecked != true)
+        finally
         {
-            TabAgents.IsChecked = true;
+            _suppressSelectionEvents = false;
         }
-        UpdateVisibleTab();
+        UpdateVisibleTab(refreshNow: true);
     }
 
     private void OnCloseClick(object sender, RoutedEventArgs e) => HideFlyout();
@@ -846,9 +1163,13 @@ public partial class FlyoutWindow : Window
                 _activeThread.ProjectPath = proj.Path;
                 _activeThread.ProjectName = proj.Name;
             }
-            RefreshToolsView();
-            RenderChatMessages();
-            UpdateChatPlaceholder();
+            if (ToolsView.Visibility == Visibility.Visible)
+                RefreshToolsView(allowAsyncRefresh: false);
+            if (ChatView.Visibility == Visibility.Visible)
+            {
+                RenderChatMessages();
+                UpdateChatPlaceholder();
+            }
         }
     }
 
@@ -859,12 +1180,23 @@ public partial class FlyoutWindow : Window
             Description = "Selecione a pasta do projeto",
             UseDescriptionForTitle = true
         };
-        if (dlg.ShowDialog() == Forms.DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPath))
+
+        _suppressAutoHide = true;
+        try
         {
-            _sessions.AddOrPinProject(dlg.SelectedPath);
-            RefreshProjectPicker();
-            RefreshToolsView();
-            UpdateChatPlaceholder();
+            if (dlg.ShowDialog() == Forms.DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPath))
+            {
+                _sessions.AddOrPinProject(dlg.SelectedPath);
+                RefreshProjectPicker();
+                if (ToolsView.Visibility == Visibility.Visible)
+                    RefreshToolsView(allowAsyncRefresh: false);
+                UpdateChatPlaceholder();
+            }
+        }
+        finally
+        {
+            _suppressAutoHide = false;
+            if (_isOpen) Activate();
         }
     }
 

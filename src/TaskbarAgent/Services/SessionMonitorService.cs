@@ -28,6 +28,9 @@ public sealed class SessionMonitorService : IDisposable
     private List<ProjectWorkspace> _snapshotProjects = [];
     private System.Threading.Timer? _pollTimer;
     private int _selectedIndex;
+    private int _refreshRunning;
+    private int _refreshDirty;
+    private string _lastStateFingerprint = string.Empty;
     private bool _userManuallySelectedProject;
     private bool _disposed;
 
@@ -103,26 +106,41 @@ public sealed class SessionMonitorService : IDisposable
         if (_chatSessions.TryGetValue(sessionId, out var chatSess) && !chatSess.IsActiveWork)
             _chatSessions.TryRemove(sessionId, out _);
 
-        RefreshNow();
+        ApplyInstantSnapshotRemoval(s => string.Equals(s.Id, sessionId, StringComparison.OrdinalIgnoreCase));
+        _ = Task.Run(RefreshNow);
     }
 
     public void MarkSessionFocused(string sessionId)
     {
+        bool removedDone = false;
         if (_hookSessions.TryGetValue(sessionId, out var hs))
         {
             hs.UnreadNotification = false;
+            hs.PeekUntilUtc = null;
             if (hs.State == AgentState.Done)
+            {
                 _hookSessions.TryRemove(sessionId, out _);
+                removedDone = true;
+            }
         }
 
         if (_chatSessions.TryGetValue(sessionId, out var cs))
         {
             cs.UnreadNotification = false;
+            cs.PeekUntilUtc = null;
             if (cs.State == AgentState.Done)
+            {
                 _chatSessions.TryRemove(sessionId, out _);
+                removedDone = true;
+            }
         }
 
-        RefreshNow();
+        if (removedDone)
+            ApplyInstantSnapshotRemoval(s => string.Equals(s.Id, sessionId, StringComparison.OrdinalIgnoreCase));
+        else
+            StateChanged?.Invoke();
+
+        _ = Task.Run(RefreshNow);
     }
 
     public void DismissAllNotifications()
@@ -143,7 +161,40 @@ public sealed class SessionMonitorService : IDisposable
                 kv.Value.UnreadNotification = false;
         }
 
-        RefreshNow();
+        ApplyInstantSnapshotRemoval(s => !s.IsActiveWork);
+        _ = Task.Run(RefreshNow);
+    }
+
+    private void ApplyInstantSnapshotRemoval(Predicate<AgentSession> removePredicate)
+    {
+        lock (_sync)
+        {
+            _snapshotSessions.RemoveAll(removePredicate);
+            if (_selectedIndex >= _snapshotSessions.Count) _selectedIndex = 0;
+            _lastStateFingerprint = ComputeFingerprint(_snapshotSessions, _snapshotProjects, _selectedIndex);
+        }
+        StateChanged?.Invoke();
+    }
+
+    private void ApplyInstantSnapshotUpsert(AgentSession session)
+    {
+        lock (_sync)
+        {
+            _snapshotSessions.RemoveAll(s => string.Equals(s.Id, session.Id, StringComparison.OrdinalIgnoreCase));
+            if (session.IsActiveWork || session.IsActionableAlert)
+                _snapshotSessions.Add(session);
+
+            _snapshotSessions = _snapshotSessions
+                .OrderByDescending(s => s.Priority)
+                .ThenByDescending(s => s.UnreadNotification)
+                .ThenByDescending(s => s.UpdatedAt)
+                .Take(12)
+                .ToList();
+
+            _selectedIndex = 0;
+            _lastStateFingerprint = ComputeFingerprint(_snapshotSessions, _snapshotProjects, _selectedIndex);
+        }
+        StateChanged?.Invoke();
     }
 
     public void IngestHookEvent(HookEventPayload payload)
@@ -154,18 +205,11 @@ public sealed class SessionMonitorService : IDisposable
             ? $"hook-{provider.ToString().ToLowerInvariant()}"
             : payload.SessionId!;
 
-        if (state == AgentState.Idle)
+        if (state is AgentState.Idle or AgentState.Ready)
         {
             _hookSessions.TryRemove(id, out _);
-            RefreshNow();
-            return;
-        }
-
-        // Ignore passive SessionStart "Pronto" noise so idle sessions don't clutter the popup center
-        if (state == AgentState.Ready && !_hookSessions.ContainsKey(id))
-        {
-            if (!string.IsNullOrWhiteSpace(payload.Cwd) && Directory.Exists(payload.Cwd) && !IsJunkProjectPath(payload.Cwd))
-                RefreshNow();
+            ApplyInstantSnapshotRemoval(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase));
+            _ = Task.Run(RefreshNow);
             return;
         }
 
@@ -229,6 +273,7 @@ public sealed class SessionMonitorService : IDisposable
             StartedWorkingAt = startedAt,
             LastEventTimestampUtc = eventTs,
             LastWorkDuration = completedDuration,
+            PeekUntilUtc = state == AgentState.Done ? now.AddSeconds(3.5) : null,
             UpdatedAt = now,
             IsLiveProcess = true,
             IsFromHook = true,
@@ -241,12 +286,8 @@ public sealed class SessionMonitorService : IDisposable
         var elapsed = prior is not null ? now - prior.StartedWorkingAt : TimeSpan.Zero;
         SoundService.NotifyTransition(prevState, state, elapsed, _settings.Current.EnableSubtleSounds);
 
-        if (isActive || isAlert)
-        {
-            lock (_sync) _selectedIndex = 0;
-        }
-
-        RefreshNow();
+        ApplyInstantSnapshotUpsert(session);
+        _ = Task.Run(RefreshNow);
     }
 
     public void UpsertChatSession(
@@ -277,7 +318,7 @@ public sealed class SessionMonitorService : IDisposable
         if (state == AgentState.Done && completedDuration.HasValue && completedDuration.Value.TotalSeconds >= 3)
             finalDetail = $"Concluído em {FormatCompactDuration(completedDuration.Value)} · {projectName}";
 
-        _chatSessions[id] = new AgentSession
+        var chatSession = new AgentSession
         {
             Id = id,
             Provider = provider,
@@ -290,17 +331,19 @@ public sealed class SessionMonitorService : IDisposable
             StartedWorkingAt = startedAt,
             LastEventTimestampUtc = now,
             LastWorkDuration = completedDuration,
+            PeekUntilUtc = state == AgentState.Done ? now.AddSeconds(3.5) : null,
             UpdatedAt = now,
             IsLiveProcess = isActive,
             IsFromBuiltInChat = true,
             UnreadNotification = isAlert
         };
+        _chatSessions[id] = chatSession;
 
         var prevState = prior?.State ?? AgentState.Ready;
         SoundService.NotifyTransition(prevState, state, now - startedAt, _settings.Current.EnableSubtleSounds);
 
-        lock (_sync) _selectedIndex = 0;
-        RefreshNow();
+        ApplyInstantSnapshotUpsert(chatSession);
+        _ = Task.Run(RefreshNow);
     }
 
     public void AddOrPinProject(string folderPath)
@@ -333,7 +376,7 @@ public sealed class SessionMonitorService : IDisposable
             s.ActiveProjectPath = norm;
         });
 
-        RefreshNow();
+        _ = Task.Run(RefreshNow);
     }
 
     public void SetActiveProject(string folderPath)
@@ -346,7 +389,24 @@ public sealed class SessionMonitorService : IDisposable
     public void RefreshNow()
     {
         if (_disposed) return;
+        Interlocked.Exchange(ref _refreshDirty, 1);
+        if (Interlocked.Exchange(ref _refreshRunning, 1) == 1) return;
 
+        try
+        {
+            while (!_disposed && Interlocked.Exchange(ref _refreshDirty, 0) == 1)
+            {
+                RefreshCore();
+            }
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _refreshRunning, 0);
+        }
+    }
+
+    private void RefreshCore()
+    {
         try
         {
             var activeSessions = new List<AgentSession>();
@@ -372,11 +432,11 @@ public sealed class SessionMonitorService : IDisposable
             var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             ScanKnownProjectCatalog(userProfile, knownProjects);
 
-            // Detect LIVE open projects (PEB CWD, IDE storage.json for running IDEs, window titles, active CLI sessions)
-            // and collect open window handles ONLY for focus-matching (never dumping idle windows into Ativos!)
-            var openWindows = ScanLiveEnvironment(userProfile, activeSessions, knownProjects);
+            // Detect LIVE open projects + open window handles + live PIDs
+            var (openWindows, livePids) = ScanLiveEnvironment(userProfile, activeSessions, knownProjects);
+            var fgHwnd = Win32Native.GetForegroundWindow();
 
-            // Merge live hook and built-in chat sessions (keep actionable alerts visible until dismissed!)
+            // Merge live hook and built-in chat sessions with smart calm-tech expiration
             var now = DateTimeOffset.UtcNow;
             foreach (var kv in _hookSessions.ToArray())
             {
@@ -385,8 +445,15 @@ public sealed class SessionMonitorService : IDisposable
                 if (!string.IsNullOrWhiteSpace(s.ProjectPath) && Directory.Exists(s.ProjectPath))
                     UpsertProject(knownProjects, s.ProjectPath, s.SourceName, s.UpdatedAt, isOpenNow: true);
 
+                // Immediately settle zombie CLI hooks whose PID already exited
+                if (s.IsActiveWork && s.ProcessId.HasValue && !livePids.Contains(s.ProcessId.Value))
+                {
+                    _hookSessions.TryRemove(kv.Key, out _);
+                    continue;
+                }
+
                 // Settle orphaned PostInvocation ("Analisando") after 45s without follow-up,
-                // or any stuck active hook after 4m without heartbeat; expire untouched alerts after 30m
+                // or any stuck active hook after 4m without heartbeat
                 if (s.IsActiveWork && s.Headline == "Analisando" && now - s.UpdatedAt > TimeSpan.FromSeconds(45))
                 {
                     _hookSessions.TryRemove(kv.Key, out _);
@@ -397,13 +464,25 @@ public sealed class SessionMonitorService : IDisposable
                     _hookSessions.TryRemove(kv.Key, out _);
                     continue;
                 }
-                if (!s.IsActiveWork && now - s.UpdatedAt > TimeSpan.FromMinutes(30))
+
+                // Auto-clear Done alerts once the user returns focus to that IDE/terminal or after 5m
+                if (s.State == AgentState.Done)
+                {
+                    bool userReturnedToWindow = s.WindowHandle != nint.Zero
+                        && fgHwnd == s.WindowHandle
+                        && (now - s.UpdatedAt) > TimeSpan.FromSeconds(3.5);
+                    if (userReturnedToWindow || now - s.UpdatedAt > TimeSpan.FromMinutes(5))
+                    {
+                        _hookSessions.TryRemove(kv.Key, out _);
+                        continue;
+                    }
+                }
+                else if (!s.IsActiveWork && now - s.UpdatedAt > TimeSpan.FromMinutes(30))
                 {
                     _hookSessions.TryRemove(kv.Key, out _);
                     continue;
                 }
 
-                // Keep active work and actionable popup replacements (WaitingInput / Done / Error)
                 if (s.IsActiveWork || s.IsActionableAlert)
                     activeSessions.Add(s);
             }
@@ -414,6 +493,11 @@ public sealed class SessionMonitorService : IDisposable
                 if (!string.IsNullOrWhiteSpace(s.ProjectPath) && Directory.Exists(s.ProjectPath))
                     UpsertProject(knownProjects, s.ProjectPath, "Chat", s.UpdatedAt, isOpenNow: s.IsActiveWork);
 
+                if (s.State == AgentState.Done && now - s.UpdatedAt > TimeSpan.FromMinutes(5))
+                {
+                    _chatSessions.TryRemove(kv.Key, out _);
+                    continue;
+                }
                 if (!s.IsActiveWork && now - s.UpdatedAt > TimeSpan.FromMinutes(30))
                 {
                     _chatSessions.TryRemove(kv.Key, out _);
@@ -424,7 +508,6 @@ public sealed class SessionMonitorService : IDisposable
                     activeSessions.Add(s);
             }
 
-            // Attach matching real WindowHandles onto active sessions so Focar + double-click always work
             AttachWindowHandles(activeSessions, openWindows);
 
             var mergedSessions = activeSessions
@@ -436,7 +519,6 @@ public sealed class SessionMonitorService : IDisposable
                 .Take(12)
                 .ToList();
 
-            // Prioritize currently OPEN projects first, then pinned, then up to 4 recent fallbacks
             var openProjects = knownProjects.Values
                 .Where(p => p.IsOpenNow)
                 .OrderByDescending(p => p.LastUsedAt)
@@ -459,7 +541,6 @@ public sealed class SessionMonitorService : IDisposable
                 .Take(16)
                 .ToList();
 
-            // Automatically follow open projects unless the user explicitly selected another open/pinned project
             if (openProjects.Count > 0)
             {
                 var currentPath = _settings.Current.ActiveProjectPath;
@@ -472,20 +553,52 @@ public sealed class SessionMonitorService : IDisposable
                 }
             }
 
+            bool changed;
             lock (_sync)
             {
                 _snapshotSessions = mergedSessions;
                 _snapshotProjects = orderedProjects;
                 if (_selectedIndex >= _snapshotSessions.Count)
                     _selectedIndex = 0;
+
+                var nextFp = ComputeFingerprint(mergedSessions, orderedProjects, _selectedIndex);
+                changed = !string.Equals(nextFp, _lastStateFingerprint, StringComparison.Ordinal);
+                _lastStateFingerprint = nextFp;
             }
 
-            StateChanged?.Invoke();
+            // Only notify UI when real state/text/projects actually changed (prevents 2s DOM churn!)
+            if (changed)
+                StateChanged?.Invoke();
         }
         catch
         {
             // Keep prior snapshot resiliently
         }
+    }
+
+    private static string ComputeFingerprint(List<AgentSession> sessions, List<ProjectWorkspace> projects, int selectedIdx)
+    {
+        var sb = new System.Text.StringBuilder(256);
+        sb.Append(selectedIdx).Append('|');
+        foreach (var s in sessions)
+        {
+            bool peeking = s.PeekUntilUtc.HasValue && DateTimeOffset.UtcNow < s.PeekUntilUtc.Value;
+            sb.Append(s.Id).Append(':')
+              .Append((int)s.Provider).Append(':')
+              .Append((int)s.State).Append(':')
+              .Append(s.Headline).Append(':')
+              .Append(s.Detail).Append(':')
+              .Append(s.UnreadNotification ? '1' : '0')
+              .Append(peeking ? 'P' : 'C')
+              .Append(s.WindowHandle != nint.Zero ? 'W' : '0')
+              .Append(';');
+        }
+        sb.Append("##");
+        foreach (var p in projects.Take(6))
+        {
+            sb.Append(p.Path).Append(':').Append(p.IsOpenNow ? '1' : '0').Append(';');
+        }
+        return sb.ToString();
     }
 
     private static void ScanKnownProjectCatalog(string userProfile, Dictionary<string, ProjectWorkspace> projects)
@@ -560,7 +673,7 @@ public sealed class SessionMonitorService : IDisposable
         }
     }
 
-    private static List<OpenWindowInfo> ScanLiveEnvironment(
+    private static (List<OpenWindowInfo> Windows, HashSet<int> LivePids) ScanLiveEnvironment(
         string userProfile,
         List<AgentSession> sessions,
         Dictionary<string, ProjectWorkspace> projects)
@@ -747,7 +860,7 @@ public sealed class SessionMonitorService : IDisposable
             return true;
         }, nint.Zero);
 
-        return openWindows;
+        return (openWindows, livePids);
     }
 
     private static void AttachWindowHandles(List<AgentSession> sessions, List<OpenWindowInfo> windows)

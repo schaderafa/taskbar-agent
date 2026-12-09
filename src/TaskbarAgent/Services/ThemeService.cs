@@ -62,10 +62,6 @@ public sealed class ThemeService : IDisposable
             ApplyToApplicationResources(next);
             ThemeChanged?.Invoke(next);
         }
-        else
-        {
-            ApplyToApplicationResources(next);
-        }
     }
 
     public ShellThemeSnapshot ComputeTheme(AppThemeMode? themeOverride = null, ShellStyleMode? shellOverride = null)

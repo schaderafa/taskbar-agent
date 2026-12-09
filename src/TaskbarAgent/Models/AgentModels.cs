@@ -92,9 +92,11 @@ public sealed class AgentSession
     public bool IsFromBuiltInChat { get; set; }
     public bool UnreadNotification { get; set; }
     public TimeSpan? LastWorkDuration { get; set; }
+    public DateTimeOffset? PeekUntilUtc { get; set; }
 
     public bool IsActiveWork => State is AgentState.Working or AgentState.Thinking or AgentState.RunningTool;
     public bool IsActionableAlert => State is AgentState.WaitingInput or AgentState.Error or AgentState.Done;
+    public bool IsUrgentAlert => State is AgentState.WaitingInput or AgentState.Error;
 
     public int Priority => State switch
     {
@@ -216,7 +218,8 @@ public sealed class AppSettings
     public AppThemeMode Theme { get; set; } = AppThemeMode.Auto;
     public ShellStyleMode ShellStyle { get; set; } = ShellStyleMode.Auto;
     public IslandPositionMode PositionMode { get; set; } = IslandPositionMode.AutoWeatherSlot;
-    public bool OpenOnHover { get; set; } = true;
+    // Click-to-toggle is primary per Microsoft Fluent / NN/g / Calm Tech research (avoids accidental taskbar sweeps)
+    public bool OpenOnHover { get; set; } = false;
     public bool HideInFullscreen { get; set; } = true;
     public bool CoverWeatherWidget { get; set; } = true;
     public bool EnableSubtleSounds { get; set; } = true;
@@ -245,6 +248,7 @@ public sealed class TaskbarGeometry
     public System.Windows.Rect WorkAreaPx { get; set; }
     public double DpiScale { get; set; } = 1.0;
     public bool IsFeedsWidgetVisible { get; set; }
+    public int FeedsViewMode { get; set; } = 2; // 0 = Icon+Text, 1 = Icon only, 2 = Off
     public double FeedsSlotWidthDip { get; set; }
     public System.Windows.Media.Color? SampledTaskbarColor { get; set; }
 }

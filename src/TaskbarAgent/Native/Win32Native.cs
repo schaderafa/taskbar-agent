@@ -18,7 +18,11 @@ internal static class Win32Native
     public const uint SWP_NOMOVE = 0x0002;
     public const uint SWP_NOZORDER = 0x0004;
     public const uint SWP_NOACTIVATE = 0x0010;
+    public const uint SWP_FRAMECHANGED = 0x0020;
     public const uint SWP_SHOWWINDOW = 0x0040;
+
+    public const int WM_MOUSEACTIVATE = 0x0021;
+    public const nint MA_NOACTIVATE = 3;
 
     public const uint GW_HWNDPREV = 3;
     public const uint ABM_GETSTATE = 0x00000004;
@@ -231,6 +235,8 @@ internal static class Win32Native
         else
             exStyle &= ~WS_EX_NOACTIVATE;
         SetWindowLongPtr(hwnd, GWL_EXSTYLE, new nint(exStyle));
+        SetWindowPos(hwnd, nint.Zero, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
 
     public static void ApplyDwmShellChrome(nint hwnd, bool isDark, bool isWin11, bool useAcrylic, System.Windows.Media.Color borderColor)

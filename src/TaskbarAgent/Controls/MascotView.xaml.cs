@@ -67,9 +67,22 @@ public partial class MascotView : System.Windows.Controls.UserControl
         Loaded += (_, _) =>
         {
             ApplyVisuals();
-            if (Animate) _animTimer.Start();
+            SyncTimerState();
         };
         Unloaded += (_, _) => _animTimer.Stop();
+        IsVisibleChanged += (_, _) => SyncTimerState();
+    }
+
+    private void SyncTimerState()
+    {
+        if (Animate && IsLoaded && IsVisible)
+        {
+            if (!_animTimer.IsEnabled) _animTimer.Start();
+        }
+        else
+        {
+            if (_animTimer.IsEnabled) _animTimer.Stop();
+        }
     }
 
     public void ApplyTheme(bool isDark, MediaColor accentColor)
@@ -86,11 +99,8 @@ public partial class MascotView : System.Windows.Controls.UserControl
 
     private static void OnAnimateChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
-        if (d is not MascotView mv) return;
-        if ((bool)e.NewValue && mv.IsLoaded)
-            mv._animTimer.Start();
-        else
-            mv._animTimer.Stop();
+        if (d is MascotView mv)
+            mv.SyncTimerState();
     }
 
     private void ApplyVisuals(MediaColor? accentOverride = null)

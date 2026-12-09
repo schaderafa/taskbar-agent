@@ -10,11 +10,12 @@
         Topmost="True"
         ResizeMode="NoResize"
         ShowActivated="False"
+        WindowStartupLocation="Manual"
         SnapsToDevicePixels="True"
         UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Display"
         TextOptions.TextRenderingMode="ClearType"
-        Width="228" Height="40">
+        Width="136" Height="40">
     <Grid x:Name="RootGrid">
         <!-- Main Dynamic Island Surface Pill -->
         <Border x:Name="IslandSurface"
@@ -99,6 +100,7 @@
 
                     <controls:MascotView x:Name="VerticalMascot"
                                          Grid.Row="0"
+                                         Animate="False"
                                          Width="24" Height="20"
                                          HorizontalAlignment="Center"
                                          Margin="0,1,0,4"/>

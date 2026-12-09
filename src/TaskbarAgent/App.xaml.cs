@@ -79,6 +79,18 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        // 4b. Automated human-like interactive E2E UI & screenshot suite (--e2e-human <dir>)
+        var e2eOut = GetArgValue(e.Args, "--e2e-human");
+        if (!string.IsNullOrWhiteSpace(e2eOut))
+        {
+            InitializeCoreServices(startBridge: false);
+            int code = await HumanE2ERunner.RunAsync(
+                e2eOut, _settings!, _theme!, _anchor!, _sessions!, _launcher!, _chat!, _hooks!);
+            DisposeServices();
+            Shutdown(code);
+            return;
+        }
+
         // 5. Normal interactive app startup (single instance)
         _instanceMutex = new Mutex(true, MutexName, out bool isNew);
         if (!isNew)
@@ -97,21 +109,27 @@ public partial class App : System.Windows.Application
 
         _island = new IslandWindow(_settings!, _theme, _anchor!, _sessions!);
         _flyout = new FlyoutWindow(_settings!, _theme, _anchor!, _sessions!, _launcher!, _chat!, _hooks!);
+        _flyout.IsTriggerHovered = () => _island.IsPointerInsideIsland;
 
         _island.IslandClicked += ToggleFlyout;
-        _island.IslandHoverTriggered += () => OpenFlyout(null);
-        _island.ContextMenuRequested += () => OpenFlyout(3);
+        _island.IslandHoverTriggered += () => OpenFlyout(null, openedByHover: true);
+        _island.IslandHoverExited += () => _flyout.NotifyTriggerHoverExited();
+        _island.ContextMenuRequested += ToggleSettingsFlyout;
 
         _flyout.OpenStateChanged += isOpen => _island.SetFlyoutOpenState(isOpen);
 
         _tray.ToggleFlyoutRequested += ToggleFlyout;
-        _tray.OpenChatRequested += () => OpenFlyout(1);
-        _tray.OpenSettingsRequested += () => OpenFlyout(3);
+        _tray.OpenChatRequested += () => OpenFlyout(1, openedByHover: false);
+        _tray.OpenSettingsRequested += ToggleSettingsFlyout;
         _tray.ToggleIslandVisibilityRequested += () => _island.ToggleVisibility();
         _tray.RefreshAnchorRequested += () => _island.RepositionImmediately();
         _tray.ExitRequested += ExitApp;
 
-        _themePollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        // Warm tool cache off UI thread + pre-create Flyout HWND at idle so even click #1 is instant!
+        _ = Task.Run(() => _launcher!.GetTools(forceRefresh: true));
+        _ = Dispatcher.BeginInvoke(() => _flyout.PrewarmHandle(), DispatcherPriority.Background);
+
+        _themePollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
         _themePollTimer.Tick += (_, _) => _theme.Refresh();
         _themePollTimer.Start();
 
@@ -143,16 +161,43 @@ public partial class App : System.Windows.Application
     private void ToggleFlyout()
     {
         if (_flyout is null || _island is null) return;
+
+        // Layer 2 race guard: if Deactivated JUST closed the flyout on this click, swallow the bounce!
+        if (!_flyout.IsFlyoutOpen && _flyout.WasJustDismissedByDeactivation(320))
+        {
+            _island.SuppressHoverTemporarily();
+            return;
+        }
+
         if (_flyout.IsFlyoutOpen)
-            _flyout.HideFlyout();
+        {
+            // If it was only a hover preview, clicking pins/activates it; if already clicked/open, closes it cleanly!
+            if (_flyout.IsOpenedByHover)
+                OpenFlyout(null, openedByHover: false);
+            else
+                _flyout.HideFlyout();
+        }
         else
-            OpenFlyout(null);
+        {
+            OpenFlyout(null, openedByHover: false);
+        }
     }
 
-    private void OpenFlyout(int? tabIndex)
+    private void ToggleSettingsFlyout()
     {
         if (_flyout is null || _island is null) return;
-        _flyout.ShowAnchored(_island.CurrentGeometry, _island.CurrentIslandRectDip, tabIndex);
+        if (_flyout.IsFlyoutOpen && _flyout.IsSettingsOpen)
+        {
+            _flyout.HideFlyout();
+            return;
+        }
+        OpenFlyout(3, openedByHover: false);
+    }
+
+    private void OpenFlyout(int? tabIndex, bool openedByHover = false)
+    {
+        if (_flyout is null || _island is null) return;
+        _flyout.ShowAnchored(_island.CurrentGeometry, _island.CurrentIslandRectDip, tabIndex, openedByHover);
     }
 
     private static async Task RunHookForwarderAsync(string[] args)

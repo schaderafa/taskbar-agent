@@ -12,13 +12,30 @@ public sealed class TaskbarAnchorService
     private readonly int _ownPid = Environment.ProcessId;
     private System.Windows.Media.Color? _cachedTaskbarColor;
     private DateTimeOffset _lastColorSampleUtc = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastRegistryCheckUtc = DateTimeOffset.MinValue;
+    private bool _cachedWin11Centered;
+    private int _cachedFeedsMode = 2;
+
+    public void InvalidateThemeCache()
+    {
+        _lastColorSampleUtc = DateTimeOffset.MinValue;
+        _lastRegistryCheckUtc = DateTimeOffset.MinValue;
+    }
 
     public TaskbarGeometry QueryTaskbarGeometry()
     {
         var geo = new TaskbarGeometry();
         var tbHwnd = Win32Native.FindWindowW("Shell_TrayWnd", null);
         geo.TaskbarHandle = tbHwnd;
-        geo.IsCenteredWin11 = IsWin11TaskbarCentered();
+
+        if (DateTimeOffset.UtcNow - _lastRegistryCheckUtc > TimeSpan.FromSeconds(20))
+        {
+            _cachedWin11Centered = IsWin11TaskbarCentered();
+            _cachedFeedsMode = ReadWindowsFeedsViewMode();
+            _lastRegistryCheckUtc = DateTimeOffset.UtcNow;
+        }
+        geo.IsCenteredWin11 = _cachedWin11Centered;
+        geo.FeedsViewMode = _cachedFeedsMode;
 
         if (tbHwnd != nint.Zero && Win32Native.GetWindowRect(tbHwnd, out var tbRect))
         {
@@ -53,19 +70,26 @@ public sealed class TaskbarAnchorService
             {
                 geo.TrayRectPx = ToRect(trayRect);
 
-                // Measure Windows 10 News & Interests gap between ReBarWindow32 and TrayNotifyWnd
-                var rebarHwnd = Win32Native.FindWindowExW(tbHwnd, nint.Zero, "ReBarWindow32", null);
-                int gapPx = 0;
-                if (rebarHwnd != nint.Zero && Win32Native.GetWindowRect(rebarHwnd, out var rebarRect))
-                    gapPx = Math.Max(0, trayRect.Left - rebarRect.Right);
-
-                bool feedsRegEnabled = IsWindowsFeedsEnabled();
-                geo.IsFeedsWidgetVisible = !geo.IsVertical && (feedsRegEnabled || gapPx >= (int)(105 * geo.DpiScale));
-                geo.FeedsSlotWidthDip = gapPx > 0 ? Math.Min(260, gapPx / geo.DpiScale) : (feedsRegEnabled ? 226 : 0);
+                // Only treat Windows 10 News & Interests as visible when registry says it's actually enabled (0=Icon+Text, 1=Icon)
+                // Never false-positive solely from empty taskbar space between ReBarWindow32 and TrayNotifyWnd!
+                geo.IsFeedsWidgetVisible = !geo.IsVertical && _cachedFeedsMode is 0 or 1;
+                if (_cachedFeedsMode == 0)
+                {
+                    var rebarHwnd = Win32Native.FindWindowExW(tbHwnd, nint.Zero, "ReBarWindow32", null);
+                    int gapPx = 0;
+                    if (rebarHwnd != nint.Zero && Win32Native.GetWindowRect(rebarHwnd, out var rebarRect))
+                        gapPx = Math.Max(0, trayRect.Left - rebarRect.Right);
+                    // Windows 10 Weather ("22°C Pred ensolarado") is ~148-190px wide
+                    geo.FeedsSlotWidthDip = gapPx > 0 ? Math.Clamp(gapPx / geo.DpiScale, 140, 196) : 176;
+                }
+                else if (_cachedFeedsMode == 1)
+                {
+                    geo.FeedsSlotWidthDip = 48;
+                }
             }
 
-            // Sample real taskbar background pixel every ~3s so Windows 10 weather cover blends seamlessly
-            if (DateTimeOffset.UtcNow - _lastColorSampleUtc > TimeSpan.FromSeconds(3))
+            // Sample taskbar color only on startup or theme/display invalidation (avoids periodic DWM GPU readback stalls)
+            if (_lastColorSampleUtc == DateTimeOffset.MinValue)
             {
                 _cachedTaskbarColor = SampleTaskbarPixelColor(tbRect);
                 _lastColorSampleUtc = DateTimeOffset.UtcNow;
@@ -155,10 +179,13 @@ public sealed class TaskbarAnchorService
             if (!isWin11 && coverWeatherWidget && geo.IsFeedsWidgetVisible &&
                 mode is IslandPositionMode.AutoWeatherSlot or IslandPositionMode.NearTray)
             {
-                effectiveLen = Math.Max(effectiveLen, Math.Min(256, Math.Max(226, geo.FeedsSlotWidthDip + 4)));
+                double minWeatherCover = geo.FeedsViewMode == 0
+                    ? Math.Clamp(geo.FeedsSlotWidthDip, 148, 196)
+                    : 48;
+                effectiveLen = Math.Max(effectiveLen, minWeatherCover);
             }
 
-            double width = Math.Clamp(effectiveLen, 148, Math.Max(240, tbDip.Width * 0.34));
+            double width = Math.Clamp(effectiveLen, 104, Math.Max(240, tbDip.Width * 0.34));
             double top = tbDip.Top + Math.Round((tbDip.Height - height) / 2.0);
 
             double left = mode switch
@@ -195,6 +222,17 @@ public sealed class TaskbarAnchorService
         }
     }
 
+    public double GetMaxFlyoutHeightDip(TaskbarGeometry geo, bool isWin11)
+    {
+        double scale = geo.DpiScale > 0 ? geo.DpiScale : 1.0;
+        var monDip = geo.MonitorBoundsPx.Width > 0
+            ? ScaleToDip(geo.MonitorBoundsPx, scale)
+            : new Rect(0, 0, SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight);
+        var tbDip = ScaleToDip(geo.TaskbarRectPx, scale);
+        double available = geo.IsVertical ? monDip.Height - 24 : Math.Max(240, monDip.Height - tbDip.Height - (isWin11 ? 24 : 12));
+        return Math.Clamp(Math.Min(520, available * 0.72), 240, available);
+    }
+
     public Rect ComputeFlyoutBoundsDip(
         TaskbarGeometry geo,
         Rect islandBoundsDip,
@@ -208,9 +246,12 @@ public sealed class TaskbarAnchorService
             : new Rect(0, 0, SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight);
         var tbDip = ScaleToDip(geo.TaskbarRectPx, scale);
 
+        double maxH = GetMaxFlyoutHeightDip(geo, isWin11);
+        flyoutHeightDip = Math.Clamp(flyoutHeightDip, 140, maxH);
+
         // Windows 10 flyouts dock flush against the taskbar; Windows 11 floats cleanly with a 10px gap
-        double gap = isWin11 ? 10.0 : 0.0;
-        double edgeMargin = isWin11 ? 10.0 : 0.0;
+        double gap = isWin11 ? 4.0 : 0.0;
+        double edgeMargin = isWin11 ? 8.0 : 0.0;
 
         double left, top;
 
@@ -254,6 +295,15 @@ public sealed class TaskbarAnchorService
     {
         if (islandHwnd == nint.Zero) return;
 
+        // Do not fight Windows Start Menu / Action Center / Search flyouts
+        var fg = Win32Native.GetForegroundWindow();
+        if (fg != nint.Zero)
+        {
+            var fgCls = Win32Native.GetWindowClass(fg);
+            if (fgCls is "Windows.UI.Core.CoreWindow" or "XamlExplorerHostIslandWindow")
+                return;
+        }
+
         if (taskbarHwnd == nint.Zero)
         {
             Win32Native.SetWindowPos(
@@ -296,16 +346,16 @@ public sealed class TaskbarAnchorService
         return tbDip.Right - width - 210;
     }
 
-    private static bool IsWindowsFeedsEnabled()
+    private static int ReadWindowsFeedsViewMode()
     {
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Feeds", false);
             if (key?.GetValue("ShellFeedsTaskbarViewMode") is int mode)
-                return mode is 0 or 1;
+                return mode;
         }
         catch { }
-        return false;
+        return 2; // Off when absent (e.g. Windows 11 or Feeds disabled)
     }
 
     private static System.Windows.Media.Color? SampleTaskbarPixelColor(Win32Native.RECT tbRect)

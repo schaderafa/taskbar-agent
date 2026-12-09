@@ -1,0 +1,326 @@
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using TaskbarAgent.Models;
+using TaskbarAgent.Services;
+using TaskbarAgent.Windows;
+using MediaColor = System.Windows.Media.Color;
+
+namespace TaskbarAgent.Utils;
+
+/// <summary>
+/// Automated human-like E2E UI & visual verification suite (--e2e-human <outDir>).
+/// Drives real live IslandWindow + FlyoutWindow instances through clicks, deactivation bounce races,
+/// hover-intent guards, live agent events, auto-peek collapse, adaptive resizing, dismiss, and Escape,
+/// capturing real visual screenshots at every stage.
+/// </summary>
+public static class HumanE2ERunner
+{
+    public static async Task<int> RunAsync(
+        string outDir,
+        SettingsService settings,
+        ThemeService theme,
+        TaskbarAnchorService anchor,
+        SessionMonitorService sessions,
+        ToolLauncherService launcher,
+        ChatRunnerService chat,
+        HookManagerService hooks)
+    {
+        Directory.CreateDirectory(outDir);
+        var report = new List<string>();
+        bool allPass = true;
+
+        void Assert(string name, bool condition, string detail)
+        {
+            report.Add($"{(condition ? "PASS" : "FAIL")}: {name} ({detail})");
+            if (!condition) allPass = false;
+        }
+
+        // Enforce deterministic clean Win10 Dark theme & calm defaults for visual E2E testing
+        var testTheme = theme.ComputeTheme(AppThemeMode.Dark, ShellStyleMode.Windows10);
+        theme.ApplyToApplicationResources(testTheme);
+        settings.Current.ShellStyle = ShellStyleMode.Windows10;
+        settings.Current.Theme = AppThemeMode.Dark;
+        settings.Current.OpenOnHover = false;
+        settings.Current.CoverWeatherWidget = true;
+        settings.Current.EnableSubtleSounds = false;
+
+        // Pre-warm tool cache off UI thread just like real startup
+        await Task.Run(() => launcher.GetTools(forceRefresh: true));
+
+        var island = new IslandWindow(settings, theme, anchor, sessions);
+        var flyout = new FlyoutWindow(settings, theme, anchor, sessions, launcher, chat, hooks);
+        flyout.IsTriggerHovered = () => island.IsPointerInsideIsland;
+
+        void ToggleFlyoutLikeApp()
+        {
+            if (!flyout.IsFlyoutOpen && flyout.WasJustDismissedByDeactivation(320))
+            {
+                island.SuppressHoverTemporarily();
+                return;
+            }
+            if (flyout.IsFlyoutOpen)
+                flyout.HideFlyout();
+            else
+                flyout.ShowAnchored(island.CurrentGeometry, island.CurrentIslandRectDip, null, openedByHover: false);
+        }
+
+        island.IslandClicked += ToggleFlyoutLikeApp;
+        island.IslandHoverTriggered += () =>
+        {
+            if (!flyout.IsFlyoutOpen)
+                flyout.ShowAnchored(island.CurrentGeometry, island.CurrentIslandRectDip, null, openedByHover: true);
+        };
+        island.IslandHoverExited += () => flyout.NotifyTriggerHoverExited();
+        flyout.OpenStateChanged += isOpen => island.SetFlyoutOpenState(isOpen);
+
+        try
+        {
+            // Clear any pre-existing sessions and prewarm flyout HWND just like live startup
+            sessions.DismissAllNotifications();
+            island.Show();
+            flyout.PrewarmHandle();
+            await WaitFramesAsync(220);
+
+            // --- STEP 1: Idle Compact Footprint ---
+            double idleW = island.CurrentIslandRectDip.Width;
+            Assert("01_IdleCompact", idleW <= 198 && !flyout.IsFlyoutOpen, $"idleWidth={idleW:F0}, flyoutOpen={flyout.IsFlyoutOpen}");
+            CaptureComposite(Path.Combine(outDir, "e2e_01_idle_compact.png"), island, flyout, testTheme);
+
+            // --- STEP 2: Click Island -> Instant Open + Adaptive Compact Empty Height (NO 480px void!) ---
+            var swOpen = Stopwatch.StartNew();
+            island.SimulateUserClick();
+            swOpen.Stop();
+            await WaitFramesAsync(240);
+
+            double emptyFlyoutH = flyout.Height;
+            Assert("02_ClickOpenInstant", flyout.IsFlyoutOpen && swOpen.ElapsedMilliseconds < 150,
+                $"open={flyout.IsFlyoutOpen}, openMs={swOpen.ElapsedMilliseconds}ms");
+            Assert("02b_AdaptiveEmptyHeight", emptyFlyoutH <= 220,
+                $"emptyHeight={emptyFlyoutH:F0}px (expected <= 220px, not 480px void)");
+            CaptureComposite(Path.Combine(outDir, "e2e_02_click_open_empty_adaptive.png"), island, flyout, testTheme);
+
+            // --- STEP 3: Click Island Again to Collapse (Direct Toggle) ---
+            island.SimulateUserClick();
+            await WaitFramesAsync(150);
+            Assert("03_ClickToCollapse", !flyout.IsFlyoutOpen, $"openAfterSecondClick={flyout.IsFlyoutOpen}");
+
+            // --- STEP 4: Re-open, then Simulate Deactivated + Immediate Click Race (<= 30ms) ---
+            island.SimulateUserClick();
+            await WaitFramesAsync(200);
+            Assert("04a_ReopenBeforeRace", flyout.IsFlyoutOpen, $"open={flyout.IsFlyoutOpen}");
+
+            // Simulate exact bug: Windows deactivates FlyoutWindow 20ms before Island click arrives!
+            flyout.SimulateDeactivatedHide();
+            await Task.Delay(20);
+            island.SimulateUserClick();
+            await WaitFramesAsync(360);
+            Assert("04b_DeactivateClickNoBounce", !flyout.IsFlyoutOpen,
+                $"openAfterDeactivateClickRace={flyout.IsFlyoutOpen} (must stay closed!)");
+
+            // --- STEP 5: Live Agent Working -> Island Expands Automatically ---
+            sessions.IngestHookEvent(new HookEventPayload
+            {
+                SessionId = "e2e-agy",
+                Provider = "antigravity",
+                Source = "Antigravity",
+                State = "thinking",
+                Headline = "Pensando",
+                Message = "Otimizando layout responsivo...",
+                Project = "taskbar-agent",
+                EventTimestampUtc = DateTimeOffset.UtcNow
+            });
+            await WaitFramesAsync(340);
+
+            double workingW = island.CurrentIslandRectDip.Width;
+            Assert("05_AutoExpandOnWork", workingW >= 220 && !flyout.IsFlyoutOpen,
+                $"workingWidth={workingW:F0}, flyoutOpen={flyout.IsFlyoutOpen}");
+            CaptureComposite(Path.Combine(outDir, "e2e_03_live_thinking_expanded.png"), island, flyout, testTheme);
+
+            // --- STEP 6: Task Done -> Tier 1 Brief Peek -> Smooth Auto-Collapse! ---
+            sessions.IngestHookEvent(new HookEventPayload
+            {
+                SessionId = "e2e-agy",
+                Provider = "antigravity",
+                Source = "Antigravity",
+                State = "done",
+                Headline = "Concluído",
+                Message = "Pronto para o próximo prompt",
+                Project = "taskbar-agent",
+                EventTimestampUtc = DateTimeOffset.UtcNow
+            });
+            await WaitFramesAsync(320);
+            double peekW = island.CurrentIslandRectDip.Width;
+            Assert("06a_DoneBriefPeek", peekW >= 220, $"peekWidth={peekW:F0}");
+            CaptureComposite(Path.Combine(outDir, "e2e_04_done_peek.png"), island, flyout, testTheme);
+
+            // Wait for 3.5s peek auto-collapse timer
+            await WaitFramesAsync(3900);
+            double collapsedDoneW = island.CurrentIslandRectDip.Width;
+            Assert("06b_DoneAutoCollapsed", collapsedDoneW < peekW - 20 && island.CurrentDetailText == "1 aviso",
+                $"collapsedAfterPeek={collapsedDoneW:F0} < peek={peekW:F0}, detail='{island.CurrentDetailText}'");
+            CaptureComposite(Path.Combine(outDir, "e2e_05_done_autocollapsed.png"), island, flyout, testTheme);
+
+            // --- STEP 7: Open Flyout with 1 Alert -> Tight Adaptive Card Height ---
+            island.SimulateUserClick();
+            await WaitFramesAsync(240);
+            double oneAlertH = flyout.Height;
+            Assert("07_OneAlertAdaptiveHeight", flyout.IsFlyoutOpen && oneAlertH <= 250,
+                $"oneAlertHeight={oneAlertH:F0}px");
+            CaptureComposite(Path.Combine(outDir, "e2e_06_flyout_1_alert_compact.png"), island, flyout, testTheme);
+
+            // --- STEP 8: Add Urgent Claude Approval (Tier 2) -> Flyout Grows Smoothly ---
+            sessions.IngestHookEvent(new HookEventPayload
+            {
+                SessionId = "e2e-claude-perm",
+                Provider = "claude",
+                Source = "Claude Code",
+                State = "waitinginput",
+                Headline = "Aprovação!",
+                Message = "Permitir Bash: git push origin main?",
+                Project = "taskbar-agent",
+                EventTimestampUtc = DateTimeOffset.UtcNow
+            });
+            await WaitFramesAsync(300);
+            double twoAlertH = flyout.Height;
+            Assert("08_TwoAlertsAdaptiveGrowth", twoAlertH > oneAlertH + 30 && twoAlertH <= 360,
+                $"twoAlertHeight={twoAlertH:F0}px (grew from {oneAlertH:F0}px)");
+            CaptureComposite(Path.Combine(outDir, "e2e_07_flyout_2_alerts_approval.png"), island, flyout, testTheme);
+
+            // --- STEP 9: Switch to Chat & Settings Tabs -> Adaptive Heights ---
+            flyout.SelectTab(1, refreshNow: true);
+            await WaitFramesAsync(180);
+            double chatH = flyout.Height;
+            Assert("09a_ChatAdaptiveHeight", chatH >= 260 && chatH <= 340, $"emptyChatHeight={chatH:F0}px");
+            CaptureComposite(Path.Combine(outDir, "e2e_08_flyout_chat_adaptive.png"), island, flyout, testTheme);
+
+            flyout.SelectTab(2, refreshNow: true);
+            await WaitFramesAsync(180);
+            double appsH = flyout.Height;
+            Assert("09b_AppsAdaptiveHeight", appsH >= 200 && appsH <= 520, $"appsHeight={appsH:F0}px");
+            CaptureComposite(Path.Combine(outDir, "e2e_09a_flyout_apps_adaptive.png"), island, flyout, testTheme);
+
+            flyout.SelectTab(3, refreshNow: true);
+            await WaitFramesAsync(180);
+            double settingsH = flyout.Height;
+            Assert("09c_SettingsAdaptiveHeight", settingsH >= 320 && settingsH <= 520, $"settingsHeight={settingsH:F0}px");
+            CaptureComposite(Path.Combine(outDir, "e2e_09_flyout_settings_adaptive.png"), island, flyout, testTheme);
+
+            // --- STEP 10: One-Click Dismiss Shrinks Flyout & Escape Closes Cleanly ---
+            flyout.SelectTab(0, refreshNow: true);
+            await WaitFramesAsync(150);
+            sessions.DismissSession("e2e-agy");
+            await WaitFramesAsync(180);
+            double afterDismissH = flyout.Height;
+            Assert("10a_DismissShrinksFlyout", afterDismissH < twoAlertH - 30,
+                $"afterDismiss={afterDismissH:F0}px < before={twoAlertH:F0}px");
+
+            flyout.HandleEscapeKey();
+            await WaitFramesAsync(140);
+            Assert("10b_EscapeClosesFlyout", !flyout.IsFlyoutOpen, $"openAfterEsc={flyout.IsFlyoutOpen}");
+
+            sessions.DismissAllNotifications();
+            await WaitFramesAsync(280);
+            Assert("10c_ClearReturnsCompactIdle", island.CurrentIslandRectDip.Width <= 198,
+                $"finalWidth={island.CurrentIslandRectDip.Width:F0}");
+
+            // --- STEP 11: WCAG 1.4.13 Hover-Intent & Post-Dismiss Hover Latch ---
+            settings.Current.OpenOnHover = true;
+            // After click-dismiss/Esc, staying hovered must NOT reopen flyout until pointer leaves & dwells
+            island.SimulateUserClick(); // open
+            await WaitFramesAsync(160);
+            island.SimulateUserClick(); // dismiss while cursor is on island
+            await WaitFramesAsync(120);
+            island.SimulateHoverEnter(); // still over island right after dismiss
+            await WaitFramesAsync(750);
+            Assert("11a_PostDismissHoverLatch", !flyout.IsFlyoutOpen,
+                $"openWhileLatched={flyout.IsFlyoutOpen} (must stay closed until pointer leaves!)");
+
+            // Now pointer leaves and re-enters stationary for >420ms -> opens cleanly
+            island.SimulateHoverLeave();
+            await WaitFramesAsync(50);
+            island.SimulateHoverEnter();
+            await WaitFramesAsync(560);
+            Assert("11b_StationaryDwellHoverOpens", flyout.IsFlyoutOpen,
+                $"openAfterStationaryDwell={flyout.IsFlyoutOpen}");
+
+            // Pointer leaves -> auto-closes after 380ms grace period
+            island.SimulateHoverLeave();
+            await WaitFramesAsync(520);
+            Assert("11c_HoverPreviewAutoCloses", !flyout.IsFlyoutOpen,
+                $"openAfterHoverGrace={flyout.IsFlyoutOpen}");
+            settings.Current.OpenOnHover = false;
+        }
+        catch (Exception ex)
+        {
+            allPass = false;
+            report.Add($"EXCEPTION: {ex}");
+        }
+        finally
+        {
+            flyout.Close();
+            island.Close();
+            File.WriteAllLines(Path.Combine(outDir, "e2e_report.txt"), report);
+        }
+
+        return allPass ? 0 : 1;
+    }
+
+    private static async Task WaitFramesAsync(int ms)
+    {
+        await Task.Delay(ms);
+        await System.Windows.Application.Current.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Render);
+    }
+
+    /// <summary>
+    /// Renders a true-to-life Windows 10 desktop + taskbar composite screenshot showing the live IslandWindow
+    /// and (when open) the live FlyoutWindow docked directly above it.
+    /// </summary>
+    private static void CaptureComposite(string filePath, IslandWindow island, FlyoutWindow flyout, ShellThemeSnapshot theme)
+    {
+        double canvasW = 420;
+        double taskbarH = 40;
+        double flyoutH = flyout.IsFlyoutOpen ? flyout.Height : 0;
+        double canvasH = Math.Max(110, flyoutH + taskbarH + 28);
+
+        var rtb = new RenderTargetBitmap((int)Math.Ceiling(canvasW * 1.5), (int)Math.Ceiling(canvasH * 1.5), 144, 144, PixelFormats.Pbgra32);
+        var dv = new DrawingVisual();
+
+        using (var dc = dv.RenderOpen())
+        {
+            // Simulated Windows 10 dark desktop wallpaper area
+            dc.DrawRectangle(new SolidColorBrush(MediaColor.FromRgb(0x18, 0x1A, 0x1F)), null, new Rect(0, 0, canvasW, canvasH - taskbarH));
+            // Simulated Windows 10 flat taskbar strip at bottom
+            dc.DrawRectangle(new SolidColorBrush(MediaColor.FromRgb(0x10, 0x10, 0x10)), null, new Rect(0, canvasH - taskbarH, canvasW, taskbarH));
+            dc.DrawLine(new System.Windows.Media.Pen(new SolidColorBrush(MediaColor.FromArgb(0x28, 0xFF, 0xFF, 0xFF)), 1),
+                new System.Windows.Point(0, canvasH - taskbarH), new System.Windows.Point(canvasW, canvasH - taskbarH));
+
+            // Render live IslandWindow right-aligned near simulated system tray
+            if (island.Content is Visual islandVisual)
+            {
+                double iw = island.ActualWidth > 10 ? island.ActualWidth : island.CurrentIslandRectDip.Width;
+                double ih = island.ActualHeight > 10 ? island.ActualHeight : island.CurrentIslandRectDip.Height;
+                var vb = new VisualBrush(islandVisual) { Stretch = Stretch.None, AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top };
+                dc.DrawRectangle(vb, null, new Rect(canvasW - iw - 14, canvasH - ih, iw, ih));
+            }
+
+            // Render live FlyoutWindow docked flush above taskbar when open
+            if (flyout.IsFlyoutOpen && flyout.Content is Visual flyoutVisual)
+            {
+                double fw = flyout.ActualWidth > 10 ? flyout.ActualWidth : flyout.Width;
+                double fh = flyout.ActualHeight > 10 ? flyout.ActualHeight : flyout.Height;
+                var fvb = new VisualBrush(flyoutVisual) { Stretch = Stretch.None, AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top };
+                dc.DrawRectangle(fvb, null, new Rect(canvasW - fw - 14, canvasH - taskbarH - fh, fw, fh));
+            }
+        }
+
+        rtb.Render(dv);
+        var enc = new PngBitmapEncoder();
+        enc.Frames.Add(BitmapFrame.Create(rtb));
+        using var fs = File.Create(filePath);
+        enc.Save(fs);
+    }
+}
