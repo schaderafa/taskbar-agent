@@ -235,6 +235,11 @@ public partial class App : System.Windows.Application
                 "claude",
                 testPort);
 
+            bool sent5 = await LocalEventBridge.SendRawHookAsync(
+                JsonSerializer.Serialize(new { hookEventName = "PostToolUse", conversationId = "selftest-ask-001", toolCall = new { name = "ask_question", args = new { questions = new[] { new { question = "Aplicar migração agora?" } } } } }),
+                "antigravity",
+                testPort);
+
             // Test file-inbox fallback delivery
             LocalEventBridge.WriteInboxFallback(JsonSerializer.Serialize(new
             {
@@ -246,13 +251,23 @@ public partial class App : System.Windows.Application
                 project = "taskbar-agent"
             }));
 
-            await Task.Delay(300);
+            await Task.Delay(320);
             var sessions = _sessions!.GetSessions();
             bool hasClaude = sessions.Any(s => s.Id == "selftest-claude" && s.State == AgentState.Working);
             bool hasGemini = sessions.Any(s => s.Id == "selftest-gemini" && s.Provider == ProviderKind.Gemini);
             bool hasAgy = sessions.Any(s => s.Provider == ProviderKind.Antigravity && s.State == AgentState.Thinking);
             bool hasPerm = sessions.Any(s => s.Id == "selftest-perm" && s.State == AgentState.WaitingInput);
+            bool hasAsk = sessions.Any(s => s.Provider == ProviderKind.Antigravity && s.State == AgentState.WaitingInput && s.Detail.Contains("migração"));
             bool hasInbox = sessions.Any(s => s.Id == "selftest-inbox" && s.Provider == ProviderKind.Codex);
+            bool unreadOk = _sessions.GetUnreadNotificationCount() >= 2;
+
+            // Verify PEB CurrentDirectory reader on current process
+            var ownCwd = TaskbarAgent.Native.Win32Native.TryGetProcessCurrentDirectory(Environment.ProcessId);
+            bool pebCwdOk = !string.IsNullOrWhiteSpace(ownCwd) && Directory.Exists(ownCwd);
+
+            // Verify notification dismiss flow
+            _sessions.DismissSession("selftest-perm");
+            bool dismissOk = !_sessions.GetSessions().Any(s => s.Id == "selftest-perm");
 
             // Test Hook Manager non-destructively on temp files (Claude + Antigravity)
             var tmpDir = Path.Combine(Path.GetTempPath(), "TaskbarAgent_SelfTest_" + Guid.NewGuid().ToString("N"));
@@ -296,7 +311,8 @@ public partial class App : System.Windows.Application
             var tools = _launcher!.GetTools(forceRefresh: true);
             var projects = _sessions.GetProjects();
 
-            log.Add($"Event send: direct={sent1}, gemini={sent2}, agy={sent3}, perm={sent4} | sessions: claude={hasClaude}, gemini={hasGemini}, agy={hasAgy}, perm={hasPerm}, inbox={hasInbox}");
+            log.Add($"Event send: direct={sent1}, gemini={sent2}, agy={sent3}, perm={sent4}, ask={sent5} | sessions: claude={hasClaude}, gemini={hasGemini}, agy={hasAgy}, perm={hasPerm}, ask={hasAsk}, inbox={hasInbox}");
+            log.Add($"Popup center checks: unread={unreadOk}, dismiss={dismissOk}, pebCwd={pebCwdOk} ({ownCwd})");
             log.Add($"HookManager Claude roundtrip: install={hOk}, preserves={preservesOriginal}, uninstall={uOk}, clean={cleanlyRemoved}");
             log.Add($"HookManager Antigravity roundtrip: install={agyOk}, valid={agyValid}, uninstall={agyUnOk}, clean={agyCleaned}");
             log.Add($"Geometry check (H/V/Win10FlushFlyout): {geoOk} | Bottom={bIsland} | Win10FlyoutBottom={w10Flyout.Bottom}");
@@ -307,8 +323,9 @@ public partial class App : System.Windows.Application
             var reportPath = Path.Combine(AppContext.BaseDirectory, "selftest_report.txt");
             File.WriteAllLines(reportPath, log);
 
-            bool allPass = sent1 && sent2 && sent3 && sent4
-                && hasClaude && hasGemini && hasAgy && hasPerm && hasInbox
+            bool allPass = sent1 && sent2 && sent3 && sent4 && sent5
+                && hasClaude && hasGemini && hasAgy && hasPerm && hasAsk && hasInbox
+                && unreadOk && dismissOk && pebCwdOk
                 && hOk && preservesOriginal && uOk && cleanlyRemoved
                 && agyOk && agyValid && agyUnOk && agyCleaned
                 && geoOk;

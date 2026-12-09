@@ -266,17 +266,50 @@ public sealed class LocalEventBridge : IDisposable
 
         string? toolName = null;
         string? toolSummary = null;
+        string? askQuestionPrompt = null;
         if (root.TryGetProperty("toolCall", out var tc) && tc.ValueKind == JsonValueKind.Object)
         {
             TryGetString(tc, "name", out toolName);
             if (tc.TryGetProperty("args", out var argsEl) && argsEl.ValueKind == JsonValueKind.Object)
             {
-                if (TryGetString(argsEl, "CommandLine", out var cmd))
+                if (string.Equals(toolName, "update_focus", StringComparison.OrdinalIgnoreCase) &&
+                    TryGetString(argsEl, "focus", out var focusText))
+                {
+                    toolSummary = focusText;
+                }
+                else if (string.Equals(toolName, "update_steps", StringComparison.OrdinalIgnoreCase) &&
+                    argsEl.TryGetProperty("steps", out var stepsEl) && stepsEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var step in stepsEl.EnumerateArray())
+                    {
+                        if (TryGetString(step, "status", out var st) && st == "in_progress" &&
+                            TryGetString(step, "title", out var stTitle))
+                        {
+                            toolSummary = stTitle;
+                            break;
+                        }
+                    }
+                }
+                else if (string.Equals(toolName, "ask_question", StringComparison.OrdinalIgnoreCase) &&
+                    argsEl.TryGetProperty("questions", out var qArr) && qArr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var q in qArr.EnumerateArray())
+                    {
+                        if (TryGetString(q, "question", out var qText))
+                        {
+                            askQuestionPrompt = qText;
+                            break;
+                        }
+                    }
+                }
+                else if (TryGetString(argsEl, "toolSummary", out var summary))
+                    toolSummary = summary;
+                else if (TryGetString(argsEl, "CommandLine", out var cmd))
                     toolSummary = cmd;
                 else if (TryGetString(argsEl, "Path", out var path))
-                    toolSummary = $"{toolName}: {Path.GetFileName(path)}";
+                    toolSummary = Path.GetFileName(path);
                 else if (TryGetString(argsEl, "query", out var query))
-                    toolSummary = $"{toolName}: {query}";
+                    toolSummary = query;
             }
         }
 
@@ -303,13 +336,31 @@ public sealed class LocalEventBridge : IDisposable
                 {
                     state = "error";
                     headline = "Erro";
-                    detail = Truncate($"{toolName ?? "tool"}: {errorMsg}", 60);
+                    detail = Truncate($"{FormatToolLabel(toolName)}: {errorMsg}", 60);
+                }
+                else if (string.Equals(toolName, "ask_question", StringComparison.OrdinalIgnoreCase))
+                {
+                    state = "waitinginput";
+                    headline = "Pergunta!";
+                    detail = Truncate(askQuestionPrompt ?? "Antigravity aguarda sua resposta", 60);
+                }
+                else if (string.Equals(toolName, "update_focus", StringComparison.OrdinalIgnoreCase))
+                {
+                    state = "thinking";
+                    headline = "Pensando";
+                    detail = Truncate(toolSummary ?? "Processando...", 60);
+                }
+                else if (string.Equals(toolName, "update_steps", StringComparison.OrdinalIgnoreCase))
+                {
+                    state = "working";
+                    headline = "Executando";
+                    detail = Truncate(toolSummary ?? "Avançando etapa...", 60);
                 }
                 else
                 {
                     state = "runningtool";
                     headline = FormatToolLabel(toolName);
-                    detail = Truncate(toolSummary ?? toolName ?? "Executando...", 60);
+                    detail = Truncate(toolSummary ?? FormatToolLabel(toolName), 60);
                 }
                 break;
 
@@ -335,8 +386,8 @@ public sealed class LocalEventBridge : IDisposable
                 else
                 {
                     state = "done";
-                    headline = "Pronto";
-                    detail = "Aguardando prompt";
+                    headline = "Concluído";
+                    detail = "Pronto para o próximo prompt";
                 }
                 break;
 
@@ -347,7 +398,9 @@ public sealed class LocalEventBridge : IDisposable
                 break;
         }
 
-        string? project = !string.IsNullOrWhiteSpace(cwd) ? Path.GetFileName(cwd.TrimEnd('\\', '/')) : "Antigravity";
+        string? project = !string.IsNullOrWhiteSpace(cwd) && !cwd.Contains(@"\AppData\", StringComparison.OrdinalIgnoreCase)
+            ? Path.GetFileName(cwd.TrimEnd('\\', '/'))
+            : null;
         string shortId = !string.IsNullOrWhiteSpace(convId) && convId.Length > 12 ? convId[..12] : (convId ?? "main");
 
         return new HookEventPayload

@@ -89,6 +89,7 @@ public partial class IslandWindow : Window
         MouseMove += OnIslandMouseMove;
         MouseLeftButtonUp += OnIslandMouseLeftUp;
         MouseRightButtonUp += (_, _) => ContextMenuRequested?.Invoke();
+        MouseDown += OnIslandMouseDown;
         MouseWheel += OnIslandMouseWheel;
 
         _theme.ThemeChanged += t => Dispatcher.BeginInvoke(() => ApplyTheme(t));
@@ -232,7 +233,8 @@ public partial class IslandWindow : Window
     private void UpdateFromSessions()
     {
         var all = _sessions.GetSessions();
-        _sessionCount = Math.Max(1, all.Count);
+        int unreadAlerts = _sessions.GetUnreadNotificationCount();
+        _sessionCount = unreadAlerts > 0 ? unreadAlerts : all.Count;
         _currentSession = _sessions.GetPrimarySession();
 
         RenderSessionText(_currentSession, _sessionCount);
@@ -532,10 +534,21 @@ public partial class IslandWindow : Window
         if (e.ClickCount == 2 && _currentSession.WindowHandle != nint.Zero)
         {
             Win32Native.FocusWindow(_currentSession.WindowHandle);
+            _sessions.MarkSessionFocused(_currentSession.Id);
             return;
         }
 
         IslandClicked?.Invoke();
+    }
+
+    private void OnIslandMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        // Middle-click quickly dismisses a completed/error alert right from the taskbar
+        if (e.ChangedButton == MouseButton.Middle && _currentSession.IsActionableAlert)
+        {
+            _sessions.DismissSession(_currentSession.Id);
+            e.Handled = true;
+        }
     }
 
     private void OnIslandMouseMove(object sender, MouseEventArgs e)

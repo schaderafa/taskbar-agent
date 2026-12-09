@@ -355,4 +355,50 @@ internal static class Win32Native
             CloseHandle(hProc);
         }
     }
+
+    /// <summary>
+    /// Fast, zero-WMI current working directory read from 64-bit PEB (RTL_USER_PROCESS_PARAMETERS.CurrentDirectory at +0x38).
+    /// Enables automatic detection of currently open project folders from terminals, CLIs, and child processes.
+    /// </summary>
+    public static string? TryGetProcessCurrentDirectory(int pid)
+    {
+        if (!Environment.Is64BitProcess) return null;
+        nint hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, false, pid);
+        if (hProc == nint.Zero) return null;
+        try
+        {
+            var pbi = new PROCESS_BASIC_INFORMATION();
+            if (NtQueryInformationProcess(hProc, 0, ref pbi, Marshal.SizeOf<PROCESS_BASIC_INFORMATION>(), out _) != 0)
+                return null;
+
+            var ptrBuf = new byte[8];
+            if (!ReadProcessMemory(hProc, pbi.PebBaseAddress + 0x20, ptrBuf, 8, out _))
+                return null;
+            nint procParams = (nint)BitConverter.ToInt64(ptrBuf, 0);
+
+            // RTL_USER_PROCESS_PARAMETERS.CurrentDirectory.DosPath (UNICODE_STRING) is at offset 0x38 on x64
+            var usBuf = new byte[16];
+            if (!ReadProcessMemory(hProc, procParams + 0x38, usBuf, 16, out _))
+                return null;
+
+            ushort length = BitConverter.ToUInt16(usBuf, 0);
+            nint strPtr = (nint)BitConverter.ToInt64(usBuf, 8);
+            if (length == 0 || length > 4096 || strPtr == nint.Zero)
+                return null;
+
+            var strBuf = new byte[length];
+            if (!ReadProcessMemory(hProc, strPtr, strBuf, length, out _))
+                return null;
+
+            return Encoding.Unicode.GetString(strBuf).TrimEnd('\0', '\\', '/');
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            CloseHandle(hProc);
+        }
+    }
 }

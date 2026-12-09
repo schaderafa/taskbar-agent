@@ -10,6 +10,15 @@ namespace TaskbarAgent.Services;
 
 public sealed class SessionMonitorService : IDisposable
 {
+    private sealed record OpenWindowInfo(
+        nint Handle,
+        int ProcessId,
+        string ProcessName,
+        ProviderKind Provider,
+        string AppName,
+        string Title,
+        string ExtractedProject);
+
     private readonly SettingsService _settings;
     private readonly ConcurrentDictionary<string, AgentSession> _hookSessions = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, AgentSession> _chatSessions = new(StringComparer.OrdinalIgnoreCase);
@@ -19,6 +28,7 @@ public sealed class SessionMonitorService : IDisposable
     private List<ProjectWorkspace> _snapshotProjects = [];
     private System.Threading.Timer? _pollTimer;
     private int _selectedIndex;
+    private bool _userManuallySelectedProject;
     private bool _disposed;
 
     public event Action? StateChanged;
@@ -44,6 +54,12 @@ public sealed class SessionMonitorService : IDisposable
     {
         lock (_sync)
             return _snapshotProjects.ToList();
+    }
+
+    public int GetUnreadNotificationCount()
+    {
+        lock (_sync)
+            return _snapshotSessions.Count(s => s.UnreadNotification && s.IsActionableAlert);
     }
 
     public AgentSession GetPrimarySession()
@@ -81,6 +97,55 @@ public sealed class SessionMonitorService : IDisposable
         StateChanged?.Invoke();
     }
 
+    public void DismissSession(string sessionId)
+    {
+        _hookSessions.TryRemove(sessionId, out _);
+        if (_chatSessions.TryGetValue(sessionId, out var chatSess) && !chatSess.IsActiveWork)
+            _chatSessions.TryRemove(sessionId, out _);
+
+        RefreshNow();
+    }
+
+    public void MarkSessionFocused(string sessionId)
+    {
+        if (_hookSessions.TryGetValue(sessionId, out var hs))
+        {
+            hs.UnreadNotification = false;
+            if (hs.State == AgentState.Done)
+                _hookSessions.TryRemove(sessionId, out _);
+        }
+
+        if (_chatSessions.TryGetValue(sessionId, out var cs))
+        {
+            cs.UnreadNotification = false;
+            if (cs.State == AgentState.Done)
+                _chatSessions.TryRemove(sessionId, out _);
+        }
+
+        RefreshNow();
+    }
+
+    public void DismissAllNotifications()
+    {
+        foreach (var kv in _hookSessions.ToArray())
+        {
+            if (!kv.Value.IsActiveWork)
+                _hookSessions.TryRemove(kv.Key, out _);
+            else
+                kv.Value.UnreadNotification = false;
+        }
+
+        foreach (var kv in _chatSessions.ToArray())
+        {
+            if (!kv.Value.IsActiveWork)
+                _chatSessions.TryRemove(kv.Key, out _);
+            else
+                kv.Value.UnreadNotification = false;
+        }
+
+        RefreshNow();
+    }
+
     public void IngestHookEvent(HookEventPayload payload)
     {
         var provider = ParseProvider(payload.Provider);
@@ -89,16 +154,54 @@ public sealed class SessionMonitorService : IDisposable
             ? $"hook-{provider.ToString().ToLowerInvariant()}"
             : payload.SessionId!;
 
-        var projectName = !string.IsNullOrWhiteSpace(payload.Project)
-            ? payload.Project!
-            : (!string.IsNullOrWhiteSpace(payload.Cwd) ? Path.GetFileName(payload.Cwd.TrimEnd('\\', '/')) : DefaultSourceName(provider));
+        if (state == AgentState.Idle)
+        {
+            _hookSessions.TryRemove(id, out _);
+            RefreshNow();
+            return;
+        }
+
+        // Ignore passive SessionStart "Pronto" noise so idle sessions don't clutter the popup center
+        if (state == AgentState.Ready && !_hookSessions.ContainsKey(id))
+        {
+            if (!string.IsNullOrWhiteSpace(payload.Cwd) && Directory.Exists(payload.Cwd) && !IsJunkProjectPath(payload.Cwd))
+                RefreshNow();
+            return;
+        }
+
+        var validCwd = (!string.IsNullOrWhiteSpace(payload.Cwd) && Directory.Exists(payload.Cwd) && !IsJunkProjectPath(payload.Cwd))
+            ? payload.Cwd
+            : null;
 
         _hookSessions.TryGetValue(id, out var prior);
+
+        var projectName = !string.IsNullOrWhiteSpace(payload.Project)
+            ? payload.Project!
+            : (validCwd is not null
+                ? Path.GetFileName(validCwd.TrimEnd('\\', '/'))
+                : (prior?.ProjectName ?? DefaultSourceName(provider)));
+
         bool wasActive = prior is not null && prior.IsActiveWork;
         bool isActive = state is AgentState.Working or AgentState.Thinking or AgentState.RunningTool;
+        var now = DateTimeOffset.UtcNow;
+
         var startedAt = (wasActive && isActive && prior is not null)
             ? prior.StartedWorkingAt
-            : (prior is not null && !isActive ? prior.StartedWorkingAt : DateTimeOffset.UtcNow);
+            : (prior is not null && !isActive ? prior.StartedWorkingAt : now);
+
+        TimeSpan? completedDuration = (state == AgentState.Done && wasActive && prior is not null)
+            ? now - prior.StartedWorkingAt
+            : prior?.LastWorkDuration;
+
+        string detail = string.IsNullOrWhiteSpace(payload.Message) ? projectName : payload.Message!;
+        if (state == AgentState.Done && completedDuration.HasValue && completedDuration.Value.TotalSeconds >= 3)
+        {
+            string durLabel = FormatCompactDuration(completedDuration.Value);
+            if (!detail.Contains(durLabel, StringComparison.OrdinalIgnoreCase))
+                detail = $"Concluído em {durLabel} · {detail}";
+        }
+
+        bool isAlert = state is AgentState.WaitingInput or AgentState.Error or AgentState.Done;
 
         var session = new AgentSession
         {
@@ -106,29 +209,28 @@ public sealed class SessionMonitorService : IDisposable
             Provider = provider,
             SourceName = string.IsNullOrWhiteSpace(payload.Source) ? DefaultSourceName(provider) : payload.Source!,
             ProjectName = string.IsNullOrWhiteSpace(projectName) ? DefaultSourceName(provider) : projectName,
-            ProjectPath = payload.Cwd ?? prior?.ProjectPath ?? string.Empty,
+            ProjectPath = validCwd ?? prior?.ProjectPath ?? string.Empty,
             State = state,
             Headline = string.IsNullOrWhiteSpace(payload.Headline) ? DefaultHeadline(state) : payload.Headline!,
-            Detail = string.IsNullOrWhiteSpace(payload.Message) ? projectName : payload.Message!,
+            Detail = detail,
             ActiveTool = payload.Tool ?? string.Empty,
             ProcessId = payload.Pid ?? prior?.ProcessId,
             WindowHandle = prior?.WindowHandle ?? nint.Zero,
             StartedWorkingAt = startedAt,
-            UpdatedAt = DateTimeOffset.UtcNow,
+            LastWorkDuration = completedDuration,
+            UpdatedAt = now,
             IsLiveProcess = true,
-            IsFromHook = true
+            IsFromHook = true,
+            UnreadNotification = isAlert
         };
 
         _hookSessions[id] = session;
 
-        if (prior is not null || state is AgentState.WaitingInput or AgentState.Error)
-        {
-            var prevState = prior?.State ?? AgentState.Ready;
-            var elapsed = DateTimeOffset.UtcNow - (prior?.StartedWorkingAt ?? DateTimeOffset.UtcNow);
-            SoundService.NotifyTransition(prevState, state, elapsed, _settings.Current.EnableSubtleSounds);
-        }
+        var prevState = prior?.State ?? AgentState.Ready;
+        var elapsed = prior is not null ? now - prior.StartedWorkingAt : TimeSpan.Zero;
+        SoundService.NotifyTransition(prevState, state, elapsed, _settings.Current.EnableSubtleSounds);
 
-        if (state is AgentState.WaitingInput or AgentState.Working or AgentState.Thinking or AgentState.RunningTool or AgentState.Done or AgentState.Error)
+        if (isActive || isAlert)
         {
             lock (_sync) _selectedIndex = 0;
         }
@@ -149,9 +251,20 @@ public sealed class SessionMonitorService : IDisposable
         _chatSessions.TryGetValue(id, out var prior);
         bool wasActive = prior is not null && prior.IsActiveWork;
         bool isActive = state is AgentState.Working or AgentState.Thinking or AgentState.RunningTool;
+        var now = DateTimeOffset.UtcNow;
+
         var startedAt = (wasActive && isActive && prior is not null)
             ? prior.StartedWorkingAt
-            : (prior is not null && !isActive ? prior.StartedWorkingAt : DateTimeOffset.UtcNow);
+            : (prior is not null && !isActive ? prior.StartedWorkingAt : now);
+
+        TimeSpan? completedDuration = (state == AgentState.Done && wasActive && prior is not null)
+            ? now - prior.StartedWorkingAt
+            : prior?.LastWorkDuration;
+
+        bool isAlert = state is AgentState.WaitingInput or AgentState.Error or AgentState.Done;
+        string finalDetail = detail;
+        if (state == AgentState.Done && completedDuration.HasValue && completedDuration.Value.TotalSeconds >= 3)
+            finalDetail = $"Concluído em {FormatCompactDuration(completedDuration.Value)} · {projectName}";
 
         _chatSessions[id] = new AgentSession
         {
@@ -162,15 +275,17 @@ public sealed class SessionMonitorService : IDisposable
             ProjectPath = projectPath,
             State = state,
             Headline = headline,
-            Detail = detail,
+            Detail = finalDetail,
             StartedWorkingAt = startedAt,
-            UpdatedAt = DateTimeOffset.UtcNow,
+            LastWorkDuration = completedDuration,
+            UpdatedAt = now,
             IsLiveProcess = isActive,
-            IsFromBuiltInChat = true
+            IsFromBuiltInChat = true,
+            UnreadNotification = isAlert
         };
 
         var prevState = prior?.State ?? AgentState.Ready;
-        SoundService.NotifyTransition(prevState, state, DateTimeOffset.UtcNow - startedAt, _settings.Current.EnableSubtleSounds);
+        SoundService.NotifyTransition(prevState, state, now - startedAt, _settings.Current.EnableSubtleSounds);
 
         lock (_sync) _selectedIndex = 0;
         RefreshNow();
@@ -183,6 +298,7 @@ public sealed class SessionMonitorService : IDisposable
         var name = Path.GetFileName(norm.TrimEnd('\\', '/'));
         if (string.IsNullOrWhiteSpace(name)) name = norm;
 
+        _userManuallySelectedProject = true;
         _settings.Update(s =>
         {
             var existing = s.SavedProjects.FirstOrDefault(p => string.Equals(p.Path, norm, StringComparison.OrdinalIgnoreCase));
@@ -210,6 +326,7 @@ public sealed class SessionMonitorService : IDisposable
 
     public void SetActiveProject(string folderPath)
     {
+        _userManuallySelectedProject = true;
         _settings.Update(s => s.ActiveProjectPath = folderPath);
         StateChanged?.Invoke();
     }
@@ -221,58 +338,125 @@ public sealed class SessionMonitorService : IDisposable
         try
         {
             var activeSessions = new List<AgentSession>();
-            var discoveredProjects = new Dictionary<string, ProjectWorkspace>(StringComparer.OrdinalIgnoreCase);
+            var knownProjects = new Dictionary<string, ProjectWorkspace>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var p in _settings.Current.SavedProjects)
             {
                 if (!string.IsNullOrWhiteSpace(p.Path) && Directory.Exists(p.Path))
-                    discoveredProjects[p.Path] = p;
+                {
+                    knownProjects[Path.GetFullPath(p.Path)] = new ProjectWorkspace
+                    {
+                        Id = p.Id,
+                        Name = p.Name,
+                        Path = Path.GetFullPath(p.Path),
+                        DiscoveredFrom = p.DiscoveredFrom,
+                        IsPinned = p.IsPinned,
+                        IsOpenNow = false,
+                        LastUsedAt = p.LastUsedAt
+                    };
+                }
             }
 
             var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            ScanProjectsOnly(userProfile, discoveredProjects);
-            ScanLiveProcessesAndWindows(userProfile, activeSessions, discoveredProjects);
+            ScanKnownProjectCatalog(userProfile, knownProjects);
 
-            // Merge live hook and built-in chat sessions (expire stale inactive ones quickly)
+            // Detect LIVE open projects (PEB CWD, IDE storage.json for running IDEs, window titles, active CLI sessions)
+            // and collect open window handles ONLY for focus-matching (never dumping idle windows into Ativos!)
+            var openWindows = ScanLiveEnvironment(userProfile, activeSessions, knownProjects);
+
+            // Merge live hook and built-in chat sessions (keep actionable alerts visible until dismissed!)
             var now = DateTimeOffset.UtcNow;
-            foreach (var kv in _hookSessions)
+            foreach (var kv in _hookSessions.ToArray())
             {
                 var s = kv.Value;
-                if (s.State == AgentState.Done && now - s.UpdatedAt > TimeSpan.FromSeconds(8))
+
+                if (!string.IsNullOrWhiteSpace(s.ProjectPath) && Directory.Exists(s.ProjectPath))
+                    UpsertProject(knownProjects, s.ProjectPath, s.SourceName, s.UpdatedAt, isOpenNow: true);
+
+                // Downgrade stuck active tasks after 12m; expire untouched Done/Error alerts after 30m
+                if (s.IsActiveWork && now - s.UpdatedAt > TimeSpan.FromMinutes(12))
                 {
-                    s.State = AgentState.Ready;
-                    s.Headline = "Pronto";
-                    s.Detail = s.ProjectName;
+                    _hookSessions.TryRemove(kv.Key, out _);
+                    continue;
                 }
-                if (now - s.UpdatedAt < TimeSpan.FromMinutes(10))
+                if (!s.IsActiveWork && now - s.UpdatedAt > TimeSpan.FromMinutes(30))
+                {
+                    _hookSessions.TryRemove(kv.Key, out _);
+                    continue;
+                }
+
+                // Keep active work and actionable popup replacements (WaitingInput / Done / Error)
+                if (s.IsActiveWork || s.IsActionableAlert)
                     activeSessions.Add(s);
             }
 
-            foreach (var kv in _chatSessions)
+            foreach (var kv in _chatSessions.ToArray())
             {
                 var s = kv.Value;
-                if (s.State == AgentState.Done && now - s.UpdatedAt > TimeSpan.FromSeconds(8))
+                if (!string.IsNullOrWhiteSpace(s.ProjectPath) && Directory.Exists(s.ProjectPath))
+                    UpsertProject(knownProjects, s.ProjectPath, "Chat", s.UpdatedAt, isOpenNow: s.IsActiveWork);
+
+                if (!s.IsActiveWork && now - s.UpdatedAt > TimeSpan.FromMinutes(30))
                 {
-                    s.State = AgentState.Ready;
-                    s.Headline = "Pronto";
-                    s.Detail = s.ProjectName;
+                    _chatSessions.TryRemove(kv.Key, out _);
+                    continue;
                 }
-                if (s.IsLiveProcess || now - s.UpdatedAt < TimeSpan.FromMinutes(5))
+
+                if (s.IsActiveWork || s.IsActionableAlert)
                     activeSessions.Add(s);
             }
 
-            var merged = MergeAndDeduplicateSessions(activeSessions);
+            // Attach matching real WindowHandles onto active sessions so Focar + double-click always work
+            AttachWindowHandles(activeSessions, openWindows);
 
-            var orderedProjects = discoveredProjects.Values
-                .OrderByDescending(p => p.IsPinned)
-                .ThenByDescending(p => string.Equals(p.Path, _settings.Current.ActiveProjectPath, StringComparison.OrdinalIgnoreCase))
-                .ThenByDescending(p => p.LastUsedAt)
-                .Take(20)
+            var mergedSessions = activeSessions
+                .GroupBy(s => s.Id, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.OrderByDescending(x => x.IsFromHook || x.IsFromBuiltInChat).ThenByDescending(x => x.UpdatedAt).First())
+                .OrderByDescending(s => s.Priority)
+                .ThenByDescending(s => s.UnreadNotification)
+                .ThenByDescending(s => s.UpdatedAt)
+                .Take(12)
                 .ToList();
+
+            // Prioritize currently OPEN projects first, then pinned, then up to 4 recent fallbacks
+            var openProjects = knownProjects.Values
+                .Where(p => p.IsOpenNow)
+                .OrderByDescending(p => p.LastUsedAt)
+                .ToList();
+
+            var pinnedClosed = knownProjects.Values
+                .Where(p => !p.IsOpenNow && p.IsPinned)
+                .OrderByDescending(p => p.LastUsedAt)
+                .ToList();
+
+            var recentFallback = knownProjects.Values
+                .Where(p => !p.IsOpenNow && !p.IsPinned)
+                .OrderByDescending(p => p.LastUsedAt)
+                .Take(openProjects.Count > 0 ? 4 : 8)
+                .ToList();
+
+            var orderedProjects = openProjects
+                .Concat(pinnedClosed)
+                .Concat(recentFallback)
+                .Take(16)
+                .ToList();
+
+            // Automatically follow open projects unless the user explicitly selected another open/pinned project
+            if (openProjects.Count > 0)
+            {
+                var currentPath = _settings.Current.ActiveProjectPath;
+                bool currentIsOpen = !string.IsNullOrWhiteSpace(currentPath)
+                    && openProjects.Any(p => string.Equals(p.Path, currentPath, StringComparison.OrdinalIgnoreCase));
+
+                if (!currentIsOpen && !_userManuallySelectedProject)
+                {
+                    _settings.Current.ActiveProjectPath = openProjects[0].Path;
+                }
+            }
 
             lock (_sync)
             {
-                _snapshotSessions = merged;
+                _snapshotSessions = mergedSessions;
                 _snapshotProjects = orderedProjects;
                 if (_selectedIndex >= _snapshotSessions.Count)
                     _selectedIndex = 0;
@@ -286,8 +470,23 @@ public sealed class SessionMonitorService : IDisposable
         }
     }
 
-    private static void ScanProjectsOnly(string userProfile, Dictionary<string, ProjectWorkspace> projects)
+    private static void ScanKnownProjectCatalog(string userProfile, Dictionary<string, ProjectWorkspace> projects)
     {
+        // Antigravity scratch projects
+        var scratchDir = Path.Combine(userProfile, ".gemini", "antigravity", "scratch");
+        if (Directory.Exists(scratchDir))
+        {
+            try
+            {
+                foreach (var dir in Directory.EnumerateDirectories(scratchDir).OrderByDescending(Directory.GetLastWriteTimeUtc).Take(12))
+                {
+                    if (LooksLikeProjectFolder(dir))
+                        UpsertProject(projects, dir, "Antigravity", Directory.GetLastWriteTimeUtc(dir), isOpenNow: false);
+                }
+            }
+            catch { }
+        }
+
         // Claude known project folders
         var claudeProjDir = Path.Combine(userProfile, ".claude", "projects");
         if (Directory.Exists(claudeProjDir))
@@ -296,7 +495,7 @@ public sealed class SessionMonitorService : IDisposable
             {
                 var decoded = TryDecodeClaudeProjectFolder(Path.GetFileName(dir));
                 if (!string.IsNullOrWhiteSpace(decoded) && Directory.Exists(decoded))
-                    UpsertProject(projects, decoded, "Claude", Directory.GetLastWriteTimeUtc(dir));
+                    UpsertProject(projects, decoded, "Claude", Directory.GetLastWriteTimeUtc(dir), isOpenNow: false);
             }
         }
 
@@ -312,38 +511,52 @@ public sealed class SessionMonitorService : IDisposable
                     foreach (var prop in obj.EnumerateObject())
                     {
                         if (Directory.Exists(prop.Name))
-                            UpsertProject(projects, prop.Name, "Gemini", File.GetLastWriteTimeUtc(geminiProjFile));
+                            UpsertProject(projects, prop.Name, "Gemini", File.GetLastWriteTimeUtc(geminiProjFile), isOpenNow: false);
                     }
                 }
             }
             catch { }
         }
 
-        // Real coding project folders inside Documents
-        var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-        if (Directory.Exists(docs))
+        // Common local project roots (Documents, source\repos, Projects, Projetos)
+        var roots = new[]
         {
+            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            Path.Combine(userProfile, "source", "repos"),
+            Path.Combine(userProfile, "Projects"),
+            Path.Combine(userProfile, "Projetos")
+        };
+
+        foreach (var root in roots)
+        {
+            if (!Directory.Exists(root)) continue;
             try
             {
-                foreach (var dir in Directory.EnumerateDirectories(docs).OrderByDescending(Directory.GetLastWriteTimeUtc).Take(20))
+                foreach (var dir in Directory.EnumerateDirectories(root).OrderByDescending(Directory.GetLastWriteTimeUtc).Take(20))
                 {
                     if (LooksLikeProjectFolder(dir))
-                        UpsertProject(projects, dir, "Local", Directory.GetLastWriteTimeUtc(dir));
+                        UpsertProject(projects, dir, "Local", Directory.GetLastWriteTimeUtc(dir), isOpenNow: false);
                 }
             }
             catch { }
         }
     }
 
-    private static void ScanLiveProcessesAndWindows(
+    private static List<OpenWindowInfo> ScanLiveEnvironment(
         string userProfile,
         List<AgentSession> sessions,
         Dictionary<string, ProjectWorkspace> projects)
     {
+        var openWindows = new List<OpenWindowInfo>();
         var pidToName = new Dictionary<int, string>();
         var livePids = new HashSet<int>();
-        var nodePids = new List<int>();
-        var processOnlySeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var runningNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var shellAndCliPids = new List<(int Pid, string Name)>();
+
+        var cwdInspectNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "claude", "node", "pwsh", "powershell", "cmd", "WindowsTerminal", "Code", "Cursor", "Windsurf", "Antigravity"
+        };
 
         try
         {
@@ -353,8 +566,9 @@ public sealed class SessionMonitorService : IDisposable
                 {
                     livePids.Add(p.Id);
                     pidToName[p.Id] = p.ProcessName;
-                    if (p.ProcessName.Equals("node", StringComparison.OrdinalIgnoreCase))
-                        nodePids.Add(p.Id);
+                    runningNames.Add(p.ProcessName);
+                    if (cwdInspectNames.Contains(p.ProcessName))
+                        shellAndCliPids.Add((p.Id, p.ProcessName));
                 }
                 catch { }
                 finally { p.Dispose(); }
@@ -362,8 +576,43 @@ public sealed class SessionMonitorService : IDisposable
         }
         catch { }
 
-        // 1. Live Claude Code CLI sessions (only alive PIDs!)
-        var claudePidsAccounted = new HashSet<int>();
+        // 1. Live PEB CurrentDirectory from open terminals, shells, CLIs, and IDEs -> marks REAL open projects automatically!
+        foreach (var (pid, procName) in shellAndCliPids)
+        {
+            var cwd = Win32Native.TryGetProcessCurrentDirectory(pid);
+            if (string.IsNullOrWhiteSpace(cwd) || !Directory.Exists(cwd) || IsJunkProjectPath(cwd))
+                continue;
+
+            bool isCli = procName.Equals("claude", StringComparison.OrdinalIgnoreCase)
+                || procName.Equals("node", StringComparison.OrdinalIgnoreCase);
+
+            if (LooksLikeProjectFolder(cwd) || isCli)
+            {
+                UpsertProject(projects, cwd, $"Aberto ({procName})", DateTimeOffset.UtcNow, isOpenNow: true);
+            }
+        }
+
+        // 2. Live open workspaces from running Electron IDEs (VS Code, Cursor, Windsurf, Antigravity storage.json)
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var ideStorageChecks = new (string Proc, string StoragePath, string Label)[]
+        {
+            ("Code", Path.Combine(appData, "Code", "User", "globalStorage", "storage.json"), "VS Code"),
+            ("Cursor", Path.Combine(appData, "Cursor", "User", "globalStorage", "storage.json"), "Cursor"),
+            ("Windsurf", Path.Combine(appData, "Windsurf", "User", "globalStorage", "storage.json"), "Windsurf"),
+            ("Antigravity", Path.Combine(appData, "Antigravity", "User", "globalStorage", "storage.json"), "Antigravity")
+        };
+
+        foreach (var (proc, storagePath, label) in ideStorageChecks)
+        {
+            if (!runningNames.Contains(proc) || !File.Exists(storagePath)) continue;
+            foreach (var folder in ExtractOpenIdeFoldersFromStorage(storagePath))
+            {
+                if (Directory.Exists(folder) && !IsJunkProjectPath(folder))
+                    UpsertProject(projects, folder, $"Aberto ({label})", DateTimeOffset.UtcNow, isOpenNow: true);
+            }
+        }
+
+        // 3. Live Claude Code CLI sessions (ONLY actively working/waiting sessions enter Ativos; all alive sessions mark project IsOpenNow!)
         var claudeSessDir = Path.Combine(userProfile, ".claude", "sessions");
         if (Directory.Exists(claudeSessDir))
         {
@@ -376,17 +625,12 @@ public sealed class SessionMonitorService : IDisposable
                     int pid = root.TryGetProperty("pid", out var pidProp) && pidProp.TryGetInt32(out var p) ? p : 0;
                     if (pid <= 0 || !livePids.Contains(pid)) continue;
 
-                    claudePidsAccounted.Add(pid);
                     var cwd = root.TryGetProperty("cwd", out var cwdProp) ? cwdProp.GetString() ?? string.Empty : string.Empty;
                     var statusRaw = root.TryGetProperty("status", out var stProp) ? stProp.GetString() ?? "idle" : "idle";
                     var sessionId = root.TryGetProperty("sessionId", out var sidProp) ? sidProp.GetString() ?? pid.ToString() : pid.ToString();
 
-                    if (!string.IsNullOrWhiteSpace(cwd) && Directory.Exists(cwd))
-                        UpsertProject(projects, cwd, "Claude", DateTimeOffset.UtcNow);
-
-                    var projName = !string.IsNullOrWhiteSpace(cwd) && !IsJunkProjectPath(cwd)
-                        ? Path.GetFileName(cwd.TrimEnd('\\', '/'))
-                        : "Claude Code";
+                    if (!string.IsNullOrWhiteSpace(cwd) && Directory.Exists(cwd) && !IsJunkProjectPath(cwd))
+                        UpsertProject(projects, cwd, "Aberto (Claude)", DateTimeOffset.UtcNow, isOpenNow: true);
 
                     var state = statusRaw.ToLowerInvariant() switch
                     {
@@ -396,88 +640,35 @@ public sealed class SessionMonitorService : IDisposable
                         _ => AgentState.Ready
                     };
 
-                    sessions.Add(new AgentSession
+                    // Only show in Ativos when Claude is genuinely working or asking for input!
+                    if (state is AgentState.Working or AgentState.Thinking or AgentState.WaitingInput)
                     {
-                        Id = $"claude-{sessionId}",
-                        Provider = ProviderKind.Claude,
-                        SourceName = "Claude Code",
-                        ProjectName = projName,
-                        ProjectPath = cwd,
-                        State = state,
-                        Headline = DefaultHeadline(state),
-                        Detail = projName,
-                        ProcessId = pid,
-                        IsLiveProcess = true,
-                        UpdatedAt = DateTimeOffset.UtcNow
-                    });
+                        var projName = !string.IsNullOrWhiteSpace(cwd) && !IsJunkProjectPath(cwd)
+                            ? Path.GetFileName(cwd.TrimEnd('\\', '/'))
+                            : "Claude Code";
+
+                        sessions.Add(new AgentSession
+                        {
+                            Id = $"claude-{sessionId}",
+                            Provider = ProviderKind.Claude,
+                            SourceName = "Claude Code",
+                            ProjectName = projName,
+                            ProjectPath = cwd,
+                            State = state,
+                            Headline = DefaultHeadline(state),
+                            Detail = projName,
+                            ProcessId = pid,
+                            IsLiveProcess = true,
+                            UnreadNotification = state == AgentState.WaitingInput,
+                            UpdatedAt = DateTimeOffset.UtcNow
+                        });
+                    }
                 }
                 catch { }
             }
         }
 
-        // 2. Live node.exe CLIs (Gemini CLI, Codex CLI, Claude CLI running via Node)
-        foreach (var pid in nodePids)
-        {
-            var cmd = Win32Native.TryGetProcessCommandLine(pid);
-            if (string.IsNullOrWhiteSpace(cmd)) continue;
-
-            if (cmd.Contains("@google/gemini-cli", StringComparison.OrdinalIgnoreCase)
-                || cmd.Contains("\\gemini-cli\\", StringComparison.OrdinalIgnoreCase)
-                || Regex.IsMatch(cmd, @"[\\/ ]gemini(\.js|\.mjs|\.cmd)?(\s|$|"")", RegexOptions.IgnoreCase))
-            {
-                sessions.Add(new AgentSession
-                {
-                    Id = $"cli-gemini-{pid}",
-                    Provider = ProviderKind.Gemini,
-                    SourceName = "Gemini CLI",
-                    ProjectName = "Gemini CLI",
-                    State = AgentState.Ready,
-                    Headline = "Ativo",
-                    Detail = "Terminal",
-                    ProcessId = pid,
-                    IsLiveProcess = true,
-                    UpdatedAt = DateTimeOffset.UtcNow
-                });
-            }
-            else if (cmd.Contains("@openai/codex", StringComparison.OrdinalIgnoreCase)
-                || Regex.IsMatch(cmd, @"[\\/ ]codex(\.js|\.mjs|\.cmd)?(\s|$|"")", RegexOptions.IgnoreCase))
-            {
-                sessions.Add(new AgentSession
-                {
-                    Id = $"cli-codex-{pid}",
-                    Provider = ProviderKind.Codex,
-                    SourceName = "Codex CLI",
-                    ProjectName = "Codex CLI",
-                    State = AgentState.Ready,
-                    Headline = "Ativo",
-                    Detail = "Terminal",
-                    ProcessId = pid,
-                    IsLiveProcess = true,
-                    UpdatedAt = DateTimeOffset.UtcNow
-                });
-            }
-        }
-
-        // 3. Direct claude.exe processes not yet accounted for
-        foreach (var kv in pidToName.Where(x => x.Value.Equals("claude", StringComparison.OrdinalIgnoreCase)))
-        {
-            if (claudePidsAccounted.Contains(kv.Key)) continue;
-            sessions.Add(new AgentSession
-            {
-                Id = $"cli-claude-{kv.Key}",
-                Provider = ProviderKind.Claude,
-                SourceName = "Claude Code",
-                ProjectName = "Claude Code",
-                State = AgentState.Ready,
-                Headline = "Ativo",
-                Detail = "Terminal",
-                ProcessId = kv.Key,
-                IsLiveProcess = true,
-                UpdatedAt = DateTimeOffset.UtcNow
-            });
-        }
-
-        // 4. Live visible windows via EnumWindows (catches ALL open IDEs, multi-window editors, AI desktop apps, AI browser tabs & CLI terminals!)
+        // 4. EnumWindows — collect window handles for Focar + mark open IDE window titles as IsOpenNow (ZERO passive rows in Ativos!)
         var ideMap = new Dictionary<string, (string Name, ProviderKind Provider)>(StringComparer.OrdinalIgnoreCase)
         {
             ["Code"] = ("VS Code", ProviderKind.Ide),
@@ -494,186 +685,151 @@ public sealed class SessionMonitorService : IDisposable
             ["Godot_v4"] = ("Godot", ProviderKind.Ide),
             ["sublime_text"] = ("Sublime", ProviderKind.Ide),
             ["Claude"] = ("Claude", ProviderKind.Claude),
-            ["ChatGPT"] = ("ChatGPT", ProviderKind.ChatGpt)
+            ["ChatGPT"] = ("ChatGPT", ProviderKind.ChatGpt),
+            ["WindowsTerminal"] = ("Terminal", ProviderKind.Ide),
+            ["pwsh"] = ("PowerShell", ProviderKind.Ide),
+            ["powershell"] = ("PowerShell", ProviderKind.Ide)
         };
-
-        var browserNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            { "brave", "chrome", "msedge", "firefox", "opera", "vivaldi", "arc" };
-        var terminalNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-            { "WindowsTerminal", "pwsh", "powershell", "cmd", "alacritty", "wezterm-gui" };
-
-        bool antigravityBusy = IsAntigravityActivelyWriting(userProfile);
 
         Win32Native.EnumWindows((hwnd, _) =>
         {
             if (!Win32Native.IsWindowVisible(hwnd)) return true;
             var title = Win32Native.GetWindowTitle(hwnd).Trim();
-            if (string.IsNullOrWhiteSpace(title)) return true;
+            if (string.IsNullOrWhiteSpace(title) || title.StartsWith("Taskbar Agent", StringComparison.OrdinalIgnoreCase))
+                return true;
 
             Win32Native.GetWindowThreadProcessId(hwnd, out uint pid);
             if (!pidToName.TryGetValue((int)pid, out var procName)) return true;
 
-            // Open IDE or AI Desktop App window
             if (ideMap.TryGetValue(procName, out var meta)
                 || (procName.StartsWith("Godot", StringComparison.OrdinalIgnoreCase) && (meta = ("Godot", ProviderKind.Ide)).Name is not null))
             {
-                processOnlySeen.Add(procName);
                 var proj = ExtractCleanProjectName(title, meta.Name);
-                bool isAg = procName.Equals("Antigravity", StringComparison.OrdinalIgnoreCase);
-                var st = isAg && antigravityBusy ? AgentState.Working : AgentState.Ready;
-
-                sessions.Add(new AgentSession
+                var effectiveProvider = meta.Provider;
+                if (procName is "WindowsTerminal" or "pwsh" or "powershell")
                 {
-                    Id = $"win-{procName.ToLowerInvariant()}-{hwnd.ToInt64():X}",
-                    Provider = meta.Provider,
-                    SourceName = meta.Name,
-                    ProjectName = proj,
-                    State = st,
-                    Headline = isAg && antigravityBusy ? "Trabalhando" : meta.Name,
-                    Detail = proj.Equals(meta.Name, StringComparison.OrdinalIgnoreCase) ? "Aberto" : proj,
-                    ProcessId = (int)pid,
-                    WindowHandle = hwnd,
-                    IsLiveProcess = true,
-                    UpdatedAt = DateTimeOffset.UtcNow
-                });
-                return true;
-            }
-
-            // Open AI web app in an active browser window (ChatGPT / Claude / Gemini)
-            if (browserNames.Contains(procName))
-            {
-                if (title.Contains("ChatGPT", StringComparison.OrdinalIgnoreCase))
-                {
-                    sessions.Add(new AgentSession
-                    {
-                        Id = $"web-chatgpt-{hwnd.ToInt64():X}",
-                        Provider = ProviderKind.ChatGpt,
-                        SourceName = "ChatGPT",
-                        ProjectName = "Navegador",
-                        State = AgentState.Ready,
-                        Headline = "ChatGPT",
-                        Detail = "Aberto no navegador",
-                        ProcessId = (int)pid,
-                        WindowHandle = hwnd,
-                        IsLiveProcess = true,
-                        UpdatedAt = DateTimeOffset.UtcNow
-                    });
+                    if (title.Contains("claude", StringComparison.OrdinalIgnoreCase)) effectiveProvider = ProviderKind.Claude;
+                    else if (title.Contains("gemini", StringComparison.OrdinalIgnoreCase)) effectiveProvider = ProviderKind.Gemini;
+                    else if (title.Contains("codex", StringComparison.OrdinalIgnoreCase)) effectiveProvider = ProviderKind.Codex;
                 }
-                else if (Regex.IsMatch(title, @"\bClaude\b", RegexOptions.IgnoreCase))
-                {
-                    sessions.Add(new AgentSession
-                    {
-                        Id = $"web-claude-{hwnd.ToInt64():X}",
-                        Provider = ProviderKind.Claude,
-                        SourceName = "Claude",
-                        ProjectName = "Navegador",
-                        State = AgentState.Ready,
-                        Headline = "Claude",
-                        Detail = "Aberto no navegador",
-                        ProcessId = (int)pid,
-                        WindowHandle = hwnd,
-                        IsLiveProcess = true,
-                        UpdatedAt = DateTimeOffset.UtcNow
-                    });
-                }
-                else if (Regex.IsMatch(title, @"\bGemini\b", RegexOptions.IgnoreCase))
-                {
-                    sessions.Add(new AgentSession
-                    {
-                        Id = $"web-gemini-{hwnd.ToInt64():X}",
-                        Provider = ProviderKind.Gemini,
-                        SourceName = "Gemini",
-                        ProjectName = "Navegador",
-                        State = AgentState.Ready,
-                        Headline = "Gemini",
-                        Detail = "Aberto no navegador",
-                        ProcessId = (int)pid,
-                        WindowHandle = hwnd,
-                        IsLiveProcess = true,
-                        UpdatedAt = DateTimeOffset.UtcNow
-                    });
-                }
-                return true;
-            }
 
-            // Open Terminal window explicitly running Claude / Gemini / Codex
-            if (terminalNames.Contains(procName))
-            {
-                ProviderKind? termProv = title.Contains("claude", StringComparison.OrdinalIgnoreCase) ? ProviderKind.Claude
-                    : title.Contains("gemini", StringComparison.OrdinalIgnoreCase) ? ProviderKind.Gemini
-                    : title.Contains("codex", StringComparison.OrdinalIgnoreCase) ? ProviderKind.Codex
-                    : null;
+                openWindows.Add(new OpenWindowInfo(hwnd, (int)pid, procName, effectiveProvider, meta.Name, title, proj));
 
-                if (termProv.HasValue)
+                // Match extracted IDE project name against known directories so it is marked IsOpenNow!
+                if (!proj.Equals(meta.Name, StringComparison.OrdinalIgnoreCase))
                 {
-                    var label = DefaultSourceName(termProv.Value);
-                    sessions.Add(new AgentSession
+                    var match = projects.Values.FirstOrDefault(p => p.Name.Equals(proj, StringComparison.OrdinalIgnoreCase));
+                    if (match is not null)
                     {
-                        Id = $"term-{termProv.Value.ToString().ToLowerInvariant()}-{hwnd.ToInt64():X}",
-                        Provider = termProv.Value,
-                        SourceName = label,
-                        ProjectName = "Terminal",
-                        State = AgentState.Ready,
-                        Headline = label,
-                        Detail = "Terminal aberto",
-                        ProcessId = (int)pid,
-                        WindowHandle = hwnd,
-                        IsLiveProcess = true,
-                        UpdatedAt = DateTimeOffset.UtcNow
-                    });
+                        match.IsOpenNow = true;
+                        match.LastUsedAt = DateTimeOffset.UtcNow;
+                    }
                 }
             }
-
             return true;
         }, nint.Zero);
 
-        // 5. Fallback for running IDE processes when EnumWindows has no visible window (e.g. minimized/other desktop)
-        foreach (var kv in pidToName)
+        return openWindows;
+    }
+
+    private static void AttachWindowHandles(List<AgentSession> sessions, List<OpenWindowInfo> windows)
+    {
+        foreach (var s in sessions)
         {
-            if (!ideMap.TryGetValue(kv.Value, out var meta)) continue;
-            if (processOnlySeen.Contains(kv.Value)) continue;
-            processOnlySeen.Add(kv.Value);
+            if (s.WindowHandle != nint.Zero && Win32Native.IsWindowVisible(s.WindowHandle))
+                continue;
 
-            bool isAg = kv.Value.Equals("Antigravity", StringComparison.OrdinalIgnoreCase);
-            var st = isAg && antigravityBusy ? AgentState.Working : AgentState.Ready;
+            OpenWindowInfo? best = null;
+            int bestScore = 0;
 
-            sessions.Add(new AgentSession
+            foreach (var w in windows)
             {
-                Id = $"proc-{kv.Value.ToLowerInvariant()}",
-                Provider = meta.Provider,
-                SourceName = meta.Name,
-                ProjectName = meta.Name,
-                State = st,
-                Headline = isAg && antigravityBusy ? "Trabalhando" : meta.Name,
-                Detail = isAg && antigravityBusy ? "Antigravity" : "Aberto",
-                ProcessId = kv.Key,
-                IsLiveProcess = true,
-                UpdatedAt = DateTimeOffset.UtcNow
-            });
+                int score = 0;
+                if (s.ProcessId.HasValue && w.ProcessId == s.ProcessId.Value)
+                    score += 100;
+
+                if (w.Provider == s.Provider)
+                    score += 50;
+
+                if (!string.IsNullOrWhiteSpace(s.ProjectName) &&
+                    (w.ExtractedProject.Equals(s.ProjectName, StringComparison.OrdinalIgnoreCase)
+                     || w.Title.Contains(s.ProjectName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    score += 40;
+                }
+
+                // Claude/Gemini/Codex CLIs often live inside WindowsTerminal or VS Code
+                if (s.Provider is ProviderKind.Claude or ProviderKind.Gemini or ProviderKind.Codex
+                    && w.ProcessName is "WindowsTerminal" or "Code" or "Cursor" or "pwsh" or "powershell")
+                {
+                    score += 20;
+                }
+
+                if (score > bestScore && score >= 40)
+                {
+                    bestScore = score;
+                    best = w;
+                }
+            }
+
+            if (best is not null)
+                s.WindowHandle = best.Handle;
         }
     }
 
-    private static bool IsAntigravityActivelyWriting(string userProfile)
+    private static IEnumerable<string> ExtractOpenIdeFoldersFromStorage(string storageJsonPath)
     {
+        var results = new List<string>();
         try
         {
-            var brainDir = Path.Combine(userProfile, ".gemini", "antigravity", "brain");
-            if (!Directory.Exists(brainDir)) return false;
+            using var doc = JsonDocument.Parse(File.ReadAllText(storageJsonPath));
+            if (!doc.RootElement.TryGetProperty("windowsState", out var ws) || ws.ValueKind != JsonValueKind.Object)
+                return results;
 
-            var latest = Directory.EnumerateDirectories(brainDir)
-                .Where(d => !Path.GetFileName(d).Equals("tempmediaStorage", StringComparison.OrdinalIgnoreCase))
-                .OrderByDescending(Directory.GetLastWriteTimeUtc)
-                .FirstOrDefault();
+            void TryAddWindowObj(JsonElement winObj)
+            {
+                if (winObj.ValueKind != JsonValueKind.Object) return;
+                if (winObj.TryGetProperty("folder", out var fProp) && fProp.ValueKind == JsonValueKind.String)
+                {
+                    var converted = FileUriToLocalPath(fProp.GetString());
+                    if (!string.IsNullOrWhiteSpace(converted))
+                        results.Add(converted);
+                }
+            }
 
-            if (latest is null) return false;
+            if (ws.TryGetProperty("lastActiveWindow", out var lastWin))
+                TryAddWindowObj(lastWin);
 
-            var logFile = Path.Combine(latest, ".system_generated", "logs", "transcript.jsonl");
-            var ts = File.Exists(logFile) ? File.GetLastWriteTimeUtc(logFile) : Directory.GetLastWriteTimeUtc(latest);
-            return DateTime.UtcNow - ts < TimeSpan.FromSeconds(10);
+            if (ws.TryGetProperty("openedWindows", out var opened) && opened.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var w in opened.EnumerateArray())
+                    TryAddWindowObj(w);
+            }
+        }
+        catch { }
+
+        return results.Distinct(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static string? FileUriToLocalPath(string? uriText)
+    {
+        if (string.IsNullOrWhiteSpace(uriText)) return null;
+        try
+        {
+            if (uriText.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+            {
+                var uri = new Uri(uriText);
+                var local = Uri.UnescapeDataString(uri.LocalPath);
+                // Normalize drive letter capitalization (c:\ -> C:\)
+                if (local.Length >= 2 && local[1] == ':')
+                    local = char.ToUpperInvariant(local[0]) + local[1..];
+                return local;
+            }
+            return uriText;
         }
         catch
         {
-            return false;
+            return null;
         }
     }
 
@@ -714,7 +870,7 @@ public sealed class SessionMonitorService : IDisposable
             if (parts.Count > 0)
             {
                 var candidate = parts[^1];
-                if (candidate.Length <= 24 && !candidate.Contains("...", StringComparison.Ordinal))
+                if (candidate.Length <= 32 && !candidate.Contains("...", StringComparison.Ordinal))
                     return candidate;
             }
         }
@@ -724,17 +880,29 @@ public sealed class SessionMonitorService : IDisposable
 
     private static bool IsJunkProjectPath(string path)
     {
-        var norm = Path.GetFullPath(path).TrimEnd('\\', '/');
-        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).TrimEnd('\\', '/');
-        var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments).TrimEnd('\\', '/');
-        var temp = Path.GetTempPath().TrimEnd('\\', '/');
+        try
+        {
+            var norm = Path.GetFullPath(path).TrimEnd('\\', '/');
+            var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).TrimEnd('\\', '/');
+            var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments).TrimEnd('\\', '/');
+            var temp = Path.GetTempPath().TrimEnd('\\', '/');
+            var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows).TrimEnd('\\', '/');
 
-        if (norm.Equals(userProfile, StringComparison.OrdinalIgnoreCase)) return true;
-        if (norm.Equals(docs, StringComparison.OrdinalIgnoreCase)) return true;
-        if (norm.StartsWith(temp, StringComparison.OrdinalIgnoreCase)) return true;
-        if (norm.Contains(@"\AppData\", StringComparison.OrdinalIgnoreCase)) return true;
-        if (norm.EndsWith(@"\Temp", StringComparison.OrdinalIgnoreCase)) return true;
-        return false;
+            if (norm.Length <= 3) return true; // Drive root like C:
+            if (norm.Equals(userProfile, StringComparison.OrdinalIgnoreCase)) return true;
+            if (norm.Equals(docs, StringComparison.OrdinalIgnoreCase)) return true;
+            if (norm.StartsWith(temp, StringComparison.OrdinalIgnoreCase)) return true;
+            if (norm.StartsWith(winDir, StringComparison.OrdinalIgnoreCase)) return true;
+            if (norm.Contains(@"\AppData\", StringComparison.OrdinalIgnoreCase)) return true;
+            if (norm.Contains(@"\.gemini\antigravity\builtin\", StringComparison.OrdinalIgnoreCase)) return true;
+            if (norm.Contains(@"\Program Files", StringComparison.OrdinalIgnoreCase)) return true;
+            if (norm.EndsWith(@"\Temp", StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+        catch
+        {
+            return true;
+        }
     }
 
     private static string? TryDecodeClaudeProjectFolder(string encoded)
@@ -781,7 +949,12 @@ public sealed class SessionMonitorService : IDisposable
         return Directory.Exists(current) ? current : null;
     }
 
-    private static void UpsertProject(Dictionary<string, ProjectWorkspace> map, string path, string source, DateTimeOffset lastUsed)
+    private static void UpsertProject(
+        Dictionary<string, ProjectWorkspace> map,
+        string path,
+        string source,
+        DateTimeOffset lastUsed,
+        bool isOpenNow)
     {
         var full = Path.GetFullPath(path);
         if (IsJunkProjectPath(full)) return;
@@ -791,6 +964,7 @@ public sealed class SessionMonitorService : IDisposable
 
         if (map.TryGetValue(full, out var existing))
         {
+            if (isOpenNow) existing.IsOpenNow = true;
             if (lastUsed > existing.LastUsedAt) existing.LastUsedAt = lastUsed;
         }
         else
@@ -800,6 +974,7 @@ public sealed class SessionMonitorService : IDisposable
                 Name = name,
                 Path = full,
                 DiscoveredFrom = source,
+                IsOpenNow = isOpenNow,
                 LastUsedAt = lastUsed
             };
         }
@@ -807,8 +982,10 @@ public sealed class SessionMonitorService : IDisposable
 
     private AgentSession CreateIdleDefaultSession()
     {
-        var activeProj = _snapshotProjects.FirstOrDefault(p =>
-            string.Equals(p.Path, _settings.Current.ActiveProjectPath, StringComparison.OrdinalIgnoreCase))
+        var openProj = _snapshotProjects.FirstOrDefault(p => p.IsOpenNow);
+        var activeProj = openProj
+            ?? _snapshotProjects.FirstOrDefault(p =>
+                string.Equals(p.Path, _settings.Current.ActiveProjectPath, StringComparison.OrdinalIgnoreCase))
             ?? _snapshotProjects.FirstOrDefault();
 
         return new AgentSession
@@ -820,90 +997,14 @@ public sealed class SessionMonitorService : IDisposable
             ProjectPath = activeProj?.Path ?? string.Empty,
             State = AgentState.Ready,
             Headline = "Pronto",
-            Detail = activeProj?.Name ?? "Sem atividade"
+            Detail = openProj is not null ? openProj.Name : "Sem avisos"
         };
     }
 
-    private static List<AgentSession> MergeAndDeduplicateSessions(List<AgentSession> rawSessions)
-    {
-        var dedupById = rawSessions
-            .GroupBy(s => s.Id, StringComparer.OrdinalIgnoreCase)
-            .Select(g => g.OrderByDescending(x => x.IsFromHook || x.IsFromBuiltInChat).ThenByDescending(x => x.UpdatedAt).First())
-            .ToList();
-
-        var richSessions = dedupById.Where(s => s.IsFromHook || s.IsFromBuiltInChat).ToList();
-        var passiveSessions = dedupById.Where(s => !s.IsFromHook && !s.IsFromBuiltInChat).ToList();
-        var absorbedPassiveIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        // Attach live window handles onto hook/CLI sessions and suppress redundant passive duplicates
-        foreach (var rich in richSessions)
-        {
-            AgentSession? bestMatch = null;
-            int bestScore = 0;
-
-            foreach (var p in passiveSessions)
-            {
-                if (absorbedPassiveIds.Contains(p.Id)) continue;
-
-                int score = 0;
-                if (rich.ProcessId.HasValue && p.ProcessId.HasValue && rich.ProcessId.Value == p.ProcessId.Value)
-                    score += 100;
-
-                bool sameProvider = rich.Provider == p.Provider;
-                if (sameProvider)
-                    score += 45;
-
-                // Generic process fallback or untitled app window of the same provider should always merge
-                bool isGenericSameProvider = sameProvider
-                    && (p.Id.StartsWith("proc-", StringComparison.OrdinalIgnoreCase)
-                        || p.ProjectName.Equals(p.SourceName, StringComparison.OrdinalIgnoreCase));
-                if (isGenericSameProvider)
-                    score += 20;
-
-                bool sameProject = !string.IsNullOrWhiteSpace(rich.ProjectName)
-                    && !string.IsNullOrWhiteSpace(p.ProjectName)
-                    && (p.ProjectName.Equals(rich.ProjectName, StringComparison.OrdinalIgnoreCase)
-                        || p.Detail.Contains(rich.ProjectName, StringComparison.OrdinalIgnoreCase));
-                if (sameProject)
-                    score += 35;
-
-                // Match CLI hooks (Claude/Gemini/Codex) to open terminal or IDE windows in the same project
-                if (!sameProvider && p.WindowHandle != nint.Zero && sameProject && rich.Provider is ProviderKind.Claude or ProviderKind.Gemini or ProviderKind.Codex)
-                    score += 25;
-
-                if (p.WindowHandle != nint.Zero)
-                    score += 15;
-
-                if (score > bestScore && score >= 55)
-                {
-                    bestScore = score;
-                    bestMatch = p;
-                }
-            }
-
-            if (bestMatch is not null)
-            {
-                if (rich.WindowHandle == nint.Zero && bestMatch.WindowHandle != nint.Zero)
-                    rich.WindowHandle = bestMatch.WindowHandle;
-
-                // Absorb duplicate passive window/process entry if it represents the same agent provider
-                if (bestMatch.Provider == rich.Provider || bestMatch.Id.StartsWith("cli-", StringComparison.OrdinalIgnoreCase) || bestMatch.Id.StartsWith("term-", StringComparison.OrdinalIgnoreCase))
-                    absorbedPassiveIds.Add(bestMatch.Id);
-            }
-        }
-
-        // Also absorb process-only fallback when a real window session exists for the same provider
-        var result = richSessions
-            .Concat(passiveSessions.Where(p => !absorbedPassiveIds.Contains(p.Id)))
-            .OrderByDescending(s => s.Priority)
-            .ThenByDescending(s => s.IsFromHook || s.IsFromBuiltInChat)
-            .ThenByDescending(s => s.IsLiveProcess)
-            .ThenByDescending(s => s.UpdatedAt)
-            .Take(12)
-            .ToList();
-
-        return result;
-    }
+    private static string FormatCompactDuration(TimeSpan elapsed)
+        => elapsed.TotalMinutes >= 1
+            ? $"{(int)elapsed.TotalMinutes}m{elapsed.Seconds:D2}s"
+            : $"{Math.Max(1, (int)elapsed.TotalSeconds)}s";
 
     private static ProviderKind ParseProvider(string? raw) => raw?.Trim().ToLowerInvariant() switch
     {
@@ -944,7 +1045,7 @@ public sealed class SessionMonitorService : IDisposable
         AgentState.Thinking => "Pensando",
         AgentState.Working => "Trabalhando",
         AgentState.RunningTool => "Executando",
-        AgentState.WaitingInput => "Aguardando",
+        AgentState.WaitingInput => "Aprovação!",
         AgentState.Done => "Concluído",
         AgentState.Error => "Erro",
         _ => "Pronto"

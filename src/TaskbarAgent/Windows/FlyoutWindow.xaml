@@ -45,8 +45,8 @@
                 <ComboBox x:Name="ProjectCombo"
                           Grid.Column="0"
                           Style="{StaticResource MinimalComboStyle}"
-                          DisplayMemberPath="Name"
-                          ToolTip="Projeto ativo"
+                          DisplayMemberPath="DisplayName"
+                          ToolTip="Projeto ativo (● = aberto agora)"
                           SelectionChanged="OnProjectSelectionChanged"/>
 
                 <Button x:Name="AddProjectBtn"
@@ -98,7 +98,7 @@
                     BorderThickness="0,0,0,1"
                     Padding="14,0,14,9">
                 <UniformGrid Columns="3">
-                    <RadioButton x:Name="TabAgents" Style="{StaticResource NavTabStyle}" Content="Ativos" IsChecked="True" Checked="OnNavTabChecked"/>
+                    <RadioButton x:Name="TabAgents" Style="{StaticResource NavTabStyle}" Content="Avisos" IsChecked="True" Checked="OnNavTabChecked"/>
                     <RadioButton x:Name="TabChat" Style="{StaticResource NavTabStyle}" Content="Chat" Checked="OnNavTabChecked"/>
                     <RadioButton x:Name="TabTools" Style="{StaticResource NavTabStyle}" Content="Apps" Checked="OnNavTabChecked"/>
                 </UniformGrid>

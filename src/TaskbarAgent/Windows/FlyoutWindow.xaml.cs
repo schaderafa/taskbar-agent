@@ -201,18 +201,68 @@ public partial class FlyoutWindow : Window
     {
         var sessions = _sessions.GetSessions();
         var primary = _sessions.GetPrimarySession();
+        int unread = _sessions.GetUnreadNotificationCount();
+        TabAgents.Content = unread > 0 ? $"Avisos ({unread})" : "Avisos";
+
         AgentsListPanel.Children.Clear();
 
         if (sessions.Count == 0)
         {
-            AgentsListPanel.Children.Add(new TextBlock
+            var emptyBox = new Border
             {
-                Text = "Nenhum app ou CLI aberto agora.",
-                FontSize = 12,
-                Foreground = (System.Windows.Media.Brush)FindResource("TextMutedBrush"),
-                Margin = new Thickness(4, 24, 4, 24)
+                CornerRadius = _theme.Current.ControlCornerRadius,
+                Background = (System.Windows.Media.Brush)FindResource("FlyoutElevatedBrush"),
+                BorderBrush = (System.Windows.Media.Brush)FindResource("FlyoutBorderBrush"),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(14, 16, 14, 16),
+                Margin = new Thickness(0, 6, 0, 0)
+            };
+            var emptyStack = new StackPanel();
+            emptyStack.Children.Add(new TextBlock
+            {
+                Text = "Tudo tranquilo",
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = (System.Windows.Media.Brush)FindResource("TextPrimaryBrush")
             });
+            emptyStack.Children.Add(new TextBlock
+            {
+                Text = "Avisos de conclusão, erro e pedidos de aprovação dos seus agentes aparecerão aqui no lugar de popups.",
+                FontSize = 11.5,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = (System.Windows.Media.Brush)FindResource("TextMutedBrush"),
+                Margin = new Thickness(0, 4, 0, 0)
+            });
+            emptyBox.Child = emptyStack;
+            AgentsListPanel.Children.Add(emptyBox);
             return;
+        }
+
+        bool hasDismissable = sessions.Any(s => s.IsActionableAlert);
+        if (hasDismissable)
+        {
+            var bar = new DockPanel { Margin = new Thickness(2, 0, 2, 8) };
+            var clearBtn = new System.Windows.Controls.Button
+            {
+                Style = (Style)FindResource("GhostButtonStyle"),
+                Content = "Limpar avisos",
+                FontSize = 11,
+                Foreground = (System.Windows.Media.Brush)FindResource("AccentTextBrush"),
+                Padding = new Thickness(6, 2, 6, 2)
+            };
+            clearBtn.Click += (_, _) => _sessions.DismissAllNotifications();
+            DockPanel.SetDock(clearBtn, Dock.Right);
+            bar.Children.Add(clearBtn);
+
+            bar.Children.Add(new TextBlock
+            {
+                Text = unread > 0 ? $"{unread} aviso(s) pendente(s)" : "Em andamento",
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = (System.Windows.Media.Brush)FindResource("TextMutedBrush"),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            AgentsListPanel.Children.Add(bar);
         }
 
         foreach (var s in sessions)
@@ -224,25 +274,37 @@ public partial class FlyoutWindow : Window
 
     private UIElement BuildSessionRow(AgentSession session, bool isPrimary)
     {
+        var stripeColor = session.State switch
+        {
+            AgentState.WaitingInput => MediaColor.FromRgb(0xFF, 0xB9, 0x00),
+            AgentState.Error => MediaColor.FromRgb(0xE8, 0x11, 0x23),
+            AgentState.Done => MediaColor.FromRgb(0x16, 0xC6, 0x0C),
+            _ => ThemeService.GetProviderColor(session.Provider, _theme.Current.IsDark)
+        };
+
         var rowBorder = new Border
         {
             CornerRadius = _theme.Current.ControlCornerRadius,
-            Background = isPrimary
+            Background = (isPrimary || session.IsActionableAlert)
                 ? (System.Windows.Media.Brush)FindResource("FlyoutElevatedBrush")
                 : System.Windows.Media.Brushes.Transparent,
-            BorderBrush = isPrimary
+            BorderBrush = (isPrimary || session.IsActionableAlert)
                 ? (System.Windows.Media.Brush)FindResource("FlyoutBorderBrush")
                 : System.Windows.Media.Brushes.Transparent,
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(10, 8, 10, 8),
-            Margin = new Thickness(0, 0, 0, 4),
+            Margin = new Thickness(0, 0, 0, 6),
             Cursor = System.Windows.Input.Cursors.Hand
         };
 
         var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var stripe = new Border { Background = new SolidColorBrush(stripeColor) };
+        Grid.SetColumn(stripe, 0);
+        grid.Children.Add(stripe);
 
         var mascot = new MascotView
         {
@@ -252,72 +314,104 @@ public partial class FlyoutWindow : Window
             Width = 22,
             Height = 18,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 10, 0)
+            Margin = new Thickness(9, 8, 9, 8)
         };
         mascot.ApplyTheme(_theme.Current.IsDark, _theme.Current.AccentColor);
-        Grid.SetColumn(mascot, 0);
+        Grid.SetColumn(mascot, 1);
         grid.Children.Add(mascot);
 
-        var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 8, 6, 8) };
 
         var titleText = session.SourceName;
-        var stateSuffix = session.State is AgentState.Working or AgentState.Thinking or AgentState.RunningTool or AgentState.WaitingInput or AgentState.Done or AgentState.Error
-            ? $" · {session.Headline}"
-            : string.Empty;
+        var stateSuffix = $" · {session.Headline}";
 
         var topLine = new DockPanel();
         topLine.Children.Add(new TextBlock
         {
             Text = titleText,
-            FontSize = 12.5,
+            FontSize = 12,
             FontWeight = FontWeights.SemiBold,
             Foreground = (System.Windows.Media.Brush)FindResource("TextPrimaryBrush")
         });
-        if (!string.IsNullOrEmpty(stateSuffix))
+        topLine.Children.Add(new TextBlock
         {
-            topLine.Children.Add(new TextBlock
-            {
-                Text = stateSuffix,
-                FontSize = 11.5,
-                Foreground = (System.Windows.Media.Brush)FindResource("TextSecondaryBrush")
-            });
-        }
+            Text = stateSuffix,
+            FontSize = 11.5,
+            FontWeight = session.IsActionableAlert ? FontWeights.SemiBold : FontWeights.Normal,
+            Foreground = session.IsActionableAlert
+                ? new SolidColorBrush(stripeColor)
+                : (System.Windows.Media.Brush)FindResource("TextSecondaryBrush")
+        });
         textStack.Children.Add(topLine);
 
         var sub = string.IsNullOrWhiteSpace(session.Detail) ? session.ProjectName : session.Detail;
-        if (!string.IsNullOrWhiteSpace(sub) && !sub.Equals(titleText, StringComparison.OrdinalIgnoreCase))
+        if (!string.IsNullOrWhiteSpace(sub))
         {
             textStack.Children.Add(new TextBlock
             {
                 Text = sub,
                 FontSize = 11,
-                Foreground = (System.Windows.Media.Brush)FindResource("TextMutedBrush"),
+                Foreground = (System.Windows.Media.Brush)FindResource("TextSecondaryBrush"),
+                TextWrapping = TextWrapping.Wrap,
+                MaxHeight = 32,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(0, 1, 6, 0)
+                Margin = new Thickness(0, 2, 4, 0)
             });
         }
 
-        Grid.SetColumn(textStack, 1);
+        Grid.SetColumn(textStack, 2);
         grid.Children.Add(textStack);
+
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 6, 0)
+        };
 
         if (session.WindowHandle != nint.Zero)
         {
             var focusBtn = new System.Windows.Controls.Button
             {
-                Style = (Style)FindResource("GhostButtonStyle"),
+                Style = (Style)FindResource("FlatButtonStyle"),
                 Content = "Focar",
                 FontSize = 11,
+                Padding = new Thickness(8, 3, 8, 3),
                 VerticalAlignment = VerticalAlignment.Center
             };
             focusBtn.Click += (_, e) =>
             {
                 e.Handled = true;
                 Win32Native.FocusWindow(session.WindowHandle);
+                _sessions.MarkSessionFocused(session.Id);
                 HideFlyout();
             };
-            Grid.SetColumn(focusBtn, 2);
-            grid.Children.Add(focusBtn);
+            actions.Children.Add(focusBtn);
         }
+
+        if (session.IsActionableAlert)
+        {
+            var dismissBtn = new System.Windows.Controls.Button
+            {
+                Style = (Style)FindResource("GhostButtonStyle"),
+                Content = "✕",
+                FontSize = 10.5,
+                Foreground = (System.Windows.Media.Brush)FindResource("TextMutedBrush"),
+                Padding = new Thickness(6, 3, 6, 3),
+                Margin = new Thickness(2, 0, 0, 0),
+                ToolTip = "Dispensar aviso",
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            dismissBtn.Click += (_, e) =>
+            {
+                e.Handled = true;
+                _sessions.DismissSession(session.Id);
+            };
+            actions.Children.Add(dismissBtn);
+        }
+
+        Grid.SetColumn(actions, 3);
+        grid.Children.Add(actions);
 
         rowBorder.Child = grid;
         rowBorder.MouseLeftButtonUp += (_, _) =>
@@ -328,6 +422,7 @@ public partial class FlyoutWindow : Window
             if (session.WindowHandle != nint.Zero)
             {
                 Win32Native.FocusWindow(session.WindowHandle);
+                _sessions.MarkSessionFocused(session.Id);
                 HideFlyout();
             }
         };
@@ -536,13 +631,16 @@ public partial class FlyoutWindow : Window
             };
 
             var dock = new DockPanel();
-            if (isCurrent)
+            if (p.IsOpenNow || isCurrent)
             {
                 var rightTag = new TextBlock
                 {
-                    Text = "Ativo",
+                    Text = p.IsOpenNow ? "Aberto" : "Ativo",
                     FontSize = 10.5,
-                    Foreground = (System.Windows.Media.Brush)FindResource("AccentTextBrush"),
+                    FontWeight = p.IsOpenNow ? FontWeights.SemiBold : FontWeights.Normal,
+                    Foreground = p.IsOpenNow
+                        ? new SolidColorBrush(MediaColor.FromRgb(0x3B, 0xC9, 0x83))
+                        : (System.Windows.Media.Brush)FindResource("AccentTextBrush"),
                     VerticalAlignment = VerticalAlignment.Center
                 };
                 DockPanel.SetDock(rightTag, Dock.Right);
@@ -551,9 +649,9 @@ public partial class FlyoutWindow : Window
 
             dock.Children.Add(new TextBlock
             {
-                Text = p.Name,
+                Text = p.DisplayName,
                 FontSize = 12,
-                FontWeight = isCurrent ? FontWeights.SemiBold : FontWeights.Normal,
+                FontWeight = (p.IsOpenNow || isCurrent) ? FontWeights.SemiBold : FontWeights.Normal,
                 Foreground = (System.Windows.Media.Brush)FindResource("TextPrimaryBrush"),
                 VerticalAlignment = VerticalAlignment.Center
             });

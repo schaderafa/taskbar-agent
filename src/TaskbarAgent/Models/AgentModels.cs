@@ -89,8 +89,11 @@ public sealed class AgentSession
     public bool IsLiveProcess { get; set; }
     public bool IsFromHook { get; set; }
     public bool IsFromBuiltInChat { get; set; }
+    public bool UnreadNotification { get; set; }
+    public TimeSpan? LastWorkDuration { get; set; }
 
     public bool IsActiveWork => State is AgentState.Working or AgentState.Thinking or AgentState.RunningTool;
+    public bool IsActionableAlert => State is AgentState.WaitingInput or AgentState.Error or AgentState.Done;
 
     public int Priority => State switch
     {
@@ -134,9 +137,12 @@ public sealed class ProjectWorkspace
     public string Path { get; set; } = string.Empty;
     public string DiscoveredFrom { get; set; } = "Manual";
     public bool IsPinned { get; set; }
+    public bool IsOpenNow { get; set; }
     public DateTimeOffset LastUsedAt { get; set; } = DateTimeOffset.UtcNow;
 
-    public override string ToString() => string.IsNullOrWhiteSpace(Name) ? Path : Name;
+    public string DisplayName => IsOpenNow ? $"● {Name}" : Name;
+
+    public override string ToString() => string.IsNullOrWhiteSpace(Name) ? Path : DisplayName;
 }
 
 public sealed class ChatMessage
