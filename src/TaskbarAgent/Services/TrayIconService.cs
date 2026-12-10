@@ -10,6 +10,7 @@ public sealed class TrayIconService : IDisposable
 {
     private readonly NotifyIcon _notifyIcon;
     private ToolStripItem? _chatMenuItem;
+    private ToolStripMenuItem? _silentMenuItem;
     private Icon? _currentIcon;
     private bool _lastIsDark = true;
     private BrandKind _lastBrand = BrandKind.GenericIde;
@@ -20,6 +21,7 @@ public sealed class TrayIconService : IDisposable
     public event Action? OpenChatRequested;
     public event Action? OpenSettingsRequested;
     public event Action? ToggleIslandVisibilityRequested;
+    public event Action? ToggleSilentModeRequested;
     public event Action? RefreshAnchorRequested;
     public event Action? ExitRequested;
 
@@ -189,6 +191,12 @@ public sealed class TrayIconService : IDisposable
             _chatMenuItem.Visible = available;
     }
 
+    public void SetSilentMode(bool silent)
+    {
+        if (_silentMenuItem is not null && _silentMenuItem.Checked != silent)
+            _silentMenuItem.Checked = silent;
+    }
+
     private ContextMenuStrip BuildMenu()
     {
         var menu = new ContextMenuStrip();
@@ -197,6 +205,9 @@ public sealed class TrayIconService : IDisposable
         _chatMenuItem.Visible = false;
         menu.Items.Add("Configurações e Hooks", null, (_, _) => OpenSettingsRequested?.Invoke());
         menu.Items.Add(new ToolStripSeparator());
+        _silentMenuItem = new ToolStripMenuItem("Modo foco (silenciar)");
+        _silentMenuItem.Click += (_, _) => ToggleSilentModeRequested?.Invoke();
+        menu.Items.Add(_silentMenuItem);
         menu.Items.Add("Realinhar na barra", null, (_, _) => RefreshAnchorRequested?.Invoke());
         menu.Items.Add("Mostrar / ocultar Ilha", null, (_, _) => ToggleIslandVisibilityRequested?.Invoke());
         menu.Items.Add(new ToolStripSeparator());

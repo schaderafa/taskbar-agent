@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Win32;
 using TaskbarAgent.Models;
@@ -52,17 +53,25 @@ public sealed class SettingsService
         Current.StartWithWindows = IsStartupEnabled();
     }
 
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+    private readonly object _fileLock = new();
+
     public void Save(bool notify = true)
     {
-        try
+        lock (_fileLock)
         {
-            Directory.CreateDirectory(DataDirectory);
-            var json = JsonSerializer.Serialize(Current, JsonOptions);
-            File.WriteAllText(SettingsPath, json);
-        }
-        catch
-        {
-            // Ignore disk write failure on read-only environments.
+            try
+            {
+                Directory.CreateDirectory(DataDirectory);
+                var json = JsonSerializer.Serialize(Current, JsonOptions);
+                var tmpPath = SettingsPath + ".tmp";
+                File.WriteAllText(tmpPath, json, Utf8NoBom);
+                File.Move(tmpPath, SettingsPath, overwrite: true);
+            }
+            catch
+            {
+                // Ignore disk write failure on read-only environments.
+            }
         }
 
         if (notify)

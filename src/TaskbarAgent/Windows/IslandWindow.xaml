@@ -35,9 +35,10 @@
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
 
-                    <!-- Animated Brand Mascot -->
+                    <!-- Brand Mascot (calm & still by default; animates only when action needed or Done peek) -->
                     <controls:MascotView x:Name="HorizontalMascot"
                                          Grid.Column="0"
+                                         Animate="False"
                                          Width="23" Height="19"
                                          VerticalAlignment="Center"
                                          Margin="0,0,8,0"/>

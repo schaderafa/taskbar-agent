@@ -21,6 +21,8 @@ public partial class App : System.Windows.Application
     private ToolLauncherService? _launcher;
     private ChatRunnerService? _chat;
     private HookManagerService? _hooks;
+    private NotificationReplacementService? _notifications;
+    private UpdateService? _updates;
     private LocalEventBridge? _bridge;
     private TrayIconService? _tray;
     private IslandWindow? _island;
@@ -106,7 +108,9 @@ public partial class App : System.Windows.Application
         _tray = new TrayIconService();
         _tray.UpdateIcon(_theme!.Current.IsDark, _sessions!.GetPrimarySession().EffectiveBrand);
         _tray.SetChatAvailable(_launcher!.GetActiveChatProviders(_sessions.GetSessions()).Count > 0);
+        _tray.SetSilentMode(_settings!.Current.SilentMode);
         _theme.ThemeChanged += t => Dispatcher.BeginInvoke(() => _tray.UpdateIcon(t.IsDark, _sessions.GetPrimarySession().EffectiveBrand));
+        _settings.SettingsChanged += s => Dispatcher.BeginInvoke(() => _tray.SetSilentMode(s.SilentMode));
         _sessions.StateChanged += () => Dispatcher.BeginInvoke(() =>
         {
             _tray.UpdateIcon(_theme.Current.IsDark, _sessions.GetPrimarySession().EffectiveBrand);
@@ -114,7 +118,7 @@ public partial class App : System.Windows.Application
         });
 
         _island = new IslandWindow(_settings!, _theme, _anchor!, _sessions!);
-        _flyout = new FlyoutWindow(_settings!, _theme, _anchor!, _sessions!, _launcher!, _chat!, _hooks!);
+        _flyout = new FlyoutWindow(_settings!, _theme, _anchor!, _sessions!, _launcher!, _chat!, _hooks!, _notifications!, _updates!);
         _flyout.IsTriggerHovered = () => _island.IsPointerInsideIsland;
 
         _island.IslandClicked += ToggleFlyout;
@@ -125,10 +129,12 @@ public partial class App : System.Windows.Application
 
         _flyout.OpenStateChanged += isOpen => _island.SetFlyoutOpenState(isOpen);
         _flyout.RealignRequested += () => _island.RepositionImmediately();
+        _flyout.RestartForUpdateRequested += ExitApp;
 
         _tray.ToggleFlyoutRequested += ToggleFlyout;
         _tray.OpenChatRequested += () => OpenFlyout(1, openedByHover: false);
         _tray.OpenSettingsRequested += ToggleSettingsFlyout;
+        _tray.ToggleSilentModeRequested += () => _settings.Update(s => s.SilentMode = !s.SilentMode);
         _tray.ToggleIslandVisibilityRequested += () => _island.ToggleVisibility();
         _tray.RefreshAnchorRequested += () => _island.RepositionImmediately();
         _tray.ExitRequested += ExitApp;
@@ -136,6 +142,17 @@ public partial class App : System.Windows.Application
         // Warm tool cache off UI thread + pre-create Flyout HWND at idle so even click #1 is instant!
         _ = Task.Run(() => _launcher!.GetTools(forceRefresh: true));
         _ = Dispatcher.BeginInvoke(() => _flyout.PrewarmHandle(), DispatcherPriority.Background);
+
+        // Silent background update check (8s after startup, throttled to once every 6h)
+        if (_settings.Current.AutoCheckUpdates)
+        {
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(8000).ConfigureAwait(false);
+                if (_updates is not null)
+                    await _updates.CheckForUpdatesAsync(force: false).ConfigureAwait(false);
+            });
+        }
 
         _themePollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
         _themePollTimer.Tick += (_, _) => _theme.Refresh();
@@ -155,6 +172,8 @@ public partial class App : System.Windows.Application
         _launcher = new ToolLauncherService();
         _chat = new ChatRunnerService(_settings, _launcher, _sessions);
         _hooks = new HookManagerService();
+        _notifications = new NotificationReplacementService(_settings.DataDirectory);
+        _updates = new UpdateService(_settings);
         _bridge = new LocalEventBridge(() => _sessions.GetSessions());
 
         _bridge.EventReceived += payload => _sessions.IngestHookEvent(payload);
@@ -389,12 +408,21 @@ public partial class App : System.Windows.Application
                 && lIsland.Left >= 0 && lIsland.Right <= 64
                 && rFlyout.Right < 1856;
 
+            // Product services checks (version comparator, notification AppId filter, atomic settings roundtrip)
+            bool verOk = UpdateService.IsNewerSemanticVersion("1.2.0", "1.3.0")
+                && !UpdateService.IsNewerSemanticVersion("1.2.0", "1.2.0")
+                && !UpdateService.IsNewerSemanticVersion("1.2.1", "1.2.0");
+            bool notifFilterOk = NotificationReplacementService.IsTargetAppId("electron.app.Antigravity")
+                && NotificationReplacementService.IsTargetAppId("com.squirrel.AnthropicClaude.claude")
+                && !NotificationReplacementService.IsTargetAppId("TaskbarAgent");
+
             // Tool & project discovery check
             var tools = _launcher!.GetTools(forceRefresh: true);
             var projects = _sessions.GetProjects();
 
             log.Add($"Event send: direct={sent1}, gemini={sent2}, agy={sent3}, perm={sent4}, ask={sent5} | sessions: claude={hasClaude}, gemini={hasGemini}, agy={hasAgy}, perm={hasPerm}, ask={hasAsk}, inbox={hasInbox}");
             log.Add($"Popup center checks: unread={unreadOk}, dismiss={dismissOk}, orderGuard={orderOk}, pebCwd={pebCwdOk} ({ownCwd})");
+            log.Add($"Product checks: updateSemVer={verOk}, notifFilter={notifFilterOk}, version={UpdateService.CurrentVersionString}");
             log.Add($"HookManager Claude roundtrip: install={hOk}, preserves={preservesOriginal}, uninstall={uOk}, clean={cleanlyRemoved}");
             log.Add($"HookManager Antigravity roundtrip: install={agyOk}, valid={agyValid}, uninstall={agyUnOk}, clean={agyCleaned}");
             log.Add($"Geometry check (H/V/Win10FlushFlyout): {geoOk} | Bottom={bIsland} | Win10FlyoutBottom={w10Flyout.Bottom}");
@@ -408,6 +436,7 @@ public partial class App : System.Windows.Application
             bool allPass = sent1 && sent2 && sent3 && sent4 && sent5
                 && hasClaude && hasGemini && hasAgy && hasPerm && hasAsk && hasInbox
                 && unreadOk && dismissOk && orderOk && pebCwdOk
+                && verOk && notifFilterOk
                 && hOk && preservesOriginal && uOk && cleanlyRemoved
                 && agyOk && agyValid && agyUnOk && agyCleaned
                 && geoOk;
@@ -436,6 +465,7 @@ public partial class App : System.Windows.Application
         _tray?.Dispose();
         _bridge?.Dispose();
         _sessions?.Dispose();
+        _updates?.Dispose();
         _theme?.Dispose();
         try { _instanceMutex?.ReleaseMutex(); } catch { }
         _instanceMutex?.Dispose();

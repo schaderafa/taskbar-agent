@@ -77,6 +77,19 @@ public sealed class SessionMonitorService : IDisposable
             return _snapshotSessions.Count(s => s.UnreadNotification && s.IsActionableAlert);
     }
 
+    /// <summary>
+    /// True when at least one live agent session OR a recognized AI IDE / CLI is currently active.
+    /// Used by IslandPresenceMode.OnlyWhenAgentActive for zero-footprint Zen mode.
+    /// </summary>
+    public bool HasActiveAgentOrIde
+    {
+        get
+        {
+            lock (_sync)
+                return _snapshotSessions.Count > 0 || _ambientContext.Brand != BrandKind.GenericIde;
+        }
+    }
+
     public AgentSession GetPrimarySession()
     {
         lock (_sync)
@@ -300,7 +313,7 @@ public sealed class SessionMonitorService : IDisposable
             StartedWorkingAt = startedAt,
             LastEventTimestampUtc = eventTs,
             LastWorkDuration = completedDuration,
-            PeekUntilUtc = state == AgentState.Done ? now.AddSeconds(3.5) : null,
+            PeekUntilUtc = (state == AgentState.Done && !_settings.Current.SilentMode) ? now.AddSeconds(3.5) : null,
             UpdatedAt = now,
             IsLiveProcess = true,
             IsFromHook = true,
@@ -322,7 +335,8 @@ public sealed class SessionMonitorService : IDisposable
 
         var prevState = prior?.State ?? AgentState.Ready;
         var elapsed = prior is not null ? now - prior.StartedWorkingAt : TimeSpan.Zero;
-        SoundService.NotifyTransition(prevState, state, elapsed, _settings.Current.EnableSubtleSounds);
+        if (!_settings.Current.SilentMode)
+            SoundService.NotifyTransition(prevState, state, elapsed, _settings.Current.EnableSubtleSounds);
 
         ApplyInstantSnapshotUpsert(session);
         _ = Task.Run(RefreshNow);
@@ -370,7 +384,7 @@ public sealed class SessionMonitorService : IDisposable
             StartedWorkingAt = startedAt,
             LastEventTimestampUtc = now,
             LastWorkDuration = completedDuration,
-            PeekUntilUtc = state == AgentState.Done ? now.AddSeconds(3.5) : null,
+            PeekUntilUtc = (state == AgentState.Done && !_settings.Current.SilentMode) ? now.AddSeconds(3.5) : null,
             UpdatedAt = now,
             IsLiveProcess = isActive,
             IsFromBuiltInChat = true,
@@ -379,7 +393,8 @@ public sealed class SessionMonitorService : IDisposable
         _chatSessions[id] = chatSession;
 
         var prevState = prior?.State ?? AgentState.Ready;
-        SoundService.NotifyTransition(prevState, state, now - startedAt, _settings.Current.EnableSubtleSounds);
+        if (!_settings.Current.SilentMode)
+            SoundService.NotifyTransition(prevState, state, now - startedAt, _settings.Current.EnableSubtleSounds);
 
         ApplyInstantSnapshotUpsert(chatSession);
         _ = Task.Run(RefreshNow);
@@ -991,11 +1006,7 @@ public sealed class SessionMonitorService : IDisposable
             _lastFocusedAmbient = null;
         }
 
-        // 3. Most recent live hook provider (within last 20 min) if no IDE was explicitly focused yet
-        if (_lastHookAmbient is not null && now - _lastHookAmbient.UpdatedAt < TimeSpan.FromMinutes(20))
-            return _lastHookAmbient;
-
-        // 4. Highest-priority running AI IDE / AI agent / code editor on the machine (never falsely claim Claude!)
+        // 3. Highest-priority currently running AI IDE / AI agent / code editor on the machine (never falsely claim a closed CLI!)
         var runningPriority = new (string Proc, ProviderKind Provider, BrandKind Brand)[]
         {
             ("Antigravity", ProviderKind.Antigravity, BrandKind.Antigravity),
@@ -1032,7 +1043,7 @@ public sealed class SessionMonitorService : IDisposable
                 now);
         }
 
-        // 4b. Open terminal specifically running an AI CLI (claude / gemini / codex)
+        // 4. Open terminal specifically running an AI CLI (claude / gemini / codex)
         var cliTerm = openWindows.FirstOrDefault(w => w.Provider is ProviderKind.Claude or ProviderKind.Gemini or ProviderKind.Codex);
         if (cliTerm is not null)
         {
@@ -1045,6 +1056,10 @@ public sealed class SessionMonitorService : IDisposable
                 cliTerm.ExtractedProject,
                 now);
         }
+
+        // 4b. Fallback to recent hook provider ONLY if no recognized IDE/CLI is running
+        if (_lastHookAmbient is not null && now - _lastHookAmbient.UpdatedAt < TimeSpan.FromMinutes(10))
+            return _lastHookAmbient;
 
         // 5. Neutral Taskbar Agent fallback when NO IDE or AI tool is open (never impersonate Claude)
         return new AmbientContext(ProviderKind.Ide, BrandKind.GenericIde, "Taskbar Agent", null, null, now);

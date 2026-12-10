@@ -45,6 +45,9 @@ public static class HumanE2ERunner
         settings.Current.OpenOnHover = false;
         settings.Current.CoverWeatherWidget = true;
         settings.Current.EnableSubtleSounds = false;
+        settings.Current.SilentMode = false;
+        settings.Current.PresenceMode = IslandPresenceMode.AlwaysVisible;
+        settings.Current.NotificationReplacementPrompted = true;
         theme.Refresh();
         var testTheme = theme.Current;
         theme.ApplyToApplicationResources(testTheme);
@@ -52,7 +55,7 @@ public static class HumanE2ERunner
         // Pre-warm tool cache off UI thread just like real startup
         await Task.Run(() => launcher.GetTools(forceRefresh: true));
 
-        var island = new IslandWindow(settings, theme, anchor, sessions);
+        var island = new IslandWindow(settings, theme, anchor, sessions) { EnableGlobalHotkey = false };
         var flyout = new FlyoutWindow(settings, theme, anchor, sessions, launcher, chat, hooks);
         flyout.IsTriggerHovered = () => island.IsPointerInsideIsland;
 
@@ -141,6 +144,8 @@ public static class HumanE2ERunner
             double workingW = island.CurrentIslandRectDip.Width;
             Assert("05_AutoExpandOnWork", workingW >= 220 && !flyout.IsFlyoutOpen,
                 $"workingWidth={workingW:F0}, flyoutOpen={flyout.IsFlyoutOpen}");
+            Assert("05b_StillWhileThinking", !island.IsMotionActive,
+                $"motionWhileThinking={island.IsMotionActive} (must stay STILL while working!)");
             CaptureComposite(Path.Combine(outDir, "e2e_03_live_thinking_expanded.png"), island, flyout, testTheme);
 
             // --- STEP 6: Task Done -> Tier 1 Brief Peek -> Smooth Auto-Collapse! ---
@@ -157,14 +162,15 @@ public static class HumanE2ERunner
             });
             await WaitFramesAsync(320);
             double peekW = island.CurrentIslandRectDip.Width;
-            Assert("06a_DoneBriefPeek", peekW >= 220, $"peekWidth={peekW:F0}");
+            Assert("06a_DoneBriefPeek", peekW >= 220 && island.IsMotionActive,
+                $"peekWidth={peekW:F0}, motionOnDonePeek={island.IsMotionActive}");
             CaptureComposite(Path.Combine(outDir, "e2e_04_done_peek.png"), island, flyout, testTheme);
 
             // Wait for 3.5s peek auto-collapse timer
             await WaitFramesAsync(3900);
             double collapsedDoneW = island.CurrentIslandRectDip.Width;
-            Assert("06b_DoneAutoCollapsed", collapsedDoneW < peekW - 20 && island.CurrentDetailText == "1 aviso",
-                $"collapsedAfterPeek={collapsedDoneW:F0} < peek={peekW:F0}, detail='{island.CurrentDetailText}'");
+            Assert("06b_DoneAutoCollapsed", collapsedDoneW < peekW - 20 && island.CurrentDetailText == "1 aviso" && !island.IsMotionActive,
+                $"collapsedAfterPeek={collapsedDoneW:F0} < peek={peekW:F0}, detail='{island.CurrentDetailText}', motionAfterCollapse={island.IsMotionActive}");
             CaptureComposite(Path.Combine(outDir, "e2e_05_done_autocollapsed.png"), island, flyout, testTheme);
 
             // --- STEP 7: Open Flyout with 1 Alert -> Tight Adaptive Card Height ---
@@ -193,6 +199,8 @@ public static class HumanE2ERunner
                 $"twoAlertHeight={twoAlertH:F0}px (grew from {oneAlertH:F0}px)");
             Assert("08b_ChatAppearsWhenCliActive", flyout.IsChatTabVisible,
                 $"chatTabVisibleWithActiveClaude={flyout.IsChatTabVisible}");
+            Assert("08c_MotionOnActionNeeded", island.IsMotionActive,
+                $"motionOnWaitingInput={island.IsMotionActive} (must animate when action is needed!)");
             CaptureComposite(Path.Combine(outDir, "e2e_07_flyout_2_alerts_approval.png"), island, flyout, testTheme);
 
             // --- STEP 9: Switch to Chat & Settings Tabs -> Adaptive Heights ---
@@ -258,6 +266,18 @@ public static class HumanE2ERunner
             Assert("11c_HoverPreviewAutoCloses", !flyout.IsFlyoutOpen,
                 $"openAfterHoverGrace={flyout.IsFlyoutOpen}");
             settings.Current.OpenOnHover = false;
+
+            // --- STEP 12: First-run inline Windows Notification Replacement prompt visual capture ---
+            settings.Current.NotificationReplacementPrompted = false;
+            settings.Current.ReplaceWindowsNotifications = false;
+            island.SimulateUserClick();
+            await WaitFramesAsync(220);
+            double withPromptH = flyout.Height;
+            Assert("12_NotificationPromptCompact", flyout.IsFlyoutOpen && withPromptH >= 150 && withPromptH <= 260,
+                $"promptFlyoutHeight={withPromptH:F0}px");
+            CaptureComposite(Path.Combine(outDir, "e2e_10_first_run_notification_prompt.png"), island, flyout, testTheme);
+            flyout.HideFlyout();
+            settings.Current.NotificationReplacementPrompted = true;
         }
         catch (Exception ex)
         {

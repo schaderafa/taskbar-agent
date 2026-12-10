@@ -8,16 +8,19 @@ namespace TaskbarAgent.Hook;
 
 internal static class Program
 {
+    private const string MainAppMutexName = "Local\\TaskbarAgent_SingleInstance_v1";
+
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private static readonly JsonSerializerOptions CleanJsonOptions = new()
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
-    private static readonly string InboxDir = Path.Combine(
+    private static readonly string DataDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "TaskbarAgent",
-        "inbox");
+        "TaskbarAgent");
+
+    private static readonly string InboxDir = Path.Combine(DataDir, "inbox");
 
     private static int Main(string[] args)
     {
@@ -103,13 +106,20 @@ internal static class Program
 
             WriteInboxJson(envelope.ToJsonString(CleanJsonOptions));
 
+            string effectiveEvent = ev;
+            if (string.IsNullOrWhiteSpace(effectiveEvent))
+            {
+                effectiveEvent = envelope["hookEventName"]?.GetValue<string>()
+                    ?? envelope["hook_event_name"]?.GetValue<string>()
+                    ?? string.Empty;
+            }
+
+            // Auto-wake TaskbarAgent.exe silently when an agent becomes active (zero RAM when idle!)
+            TryAutoWakeMainApp(effectiveEvent);
+
             // Antigravity requires strict JSON stdout contract
             if (provider.Equals("antigravity", StringComparison.OrdinalIgnoreCase))
             {
-                string effectiveEvent = ev;
-                if (string.IsNullOrWhiteSpace(effectiveEvent))
-                    effectiveEvent = envelope["hookEventName"]?.GetValue<string>() ?? string.Empty;
-
                 Console.Write(effectiveEvent.Equals("Stop", StringComparison.OrdinalIgnoreCase)
                     ? "{\"decision\":\"stop\"}"
                     : "{}");
@@ -208,6 +218,68 @@ internal static class Program
         string finalPath = Path.Combine(InboxDir, id + ".json");
         File.WriteAllText(tmp, json, Utf8NoBom);
         File.Move(tmp, finalPath, overwrite: true);
+    }
+
+    private static void TryAutoWakeMainApp(string eventName)
+    {
+        try
+        {
+            if (string.Equals(Environment.GetEnvironmentVariable("TASKBARAGENT_NO_AUTOWAKE"), "1", StringComparison.Ordinal))
+                return;
+
+            // Never wake the UI app when a session is just ending
+            if (eventName.Equals("SessionEnd", StringComparison.OrdinalIgnoreCase)
+                || eventName.Equals("Stop", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            // Fast-path (<0.3ms): already running?
+            if (Mutex.TryOpenExisting(MainAppMutexName, out var existing))
+            {
+                existing.Dispose();
+                return;
+            }
+
+            // Respect user's saved AutoLaunchWithAgent preference (defaults to true)
+            var settingsPath = Path.Combine(DataDir, "settings.json");
+            if (File.Exists(settingsPath))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(File.ReadAllText(settingsPath, Utf8NoBom));
+                    if (doc.RootElement.TryGetProperty("AutoLaunchWithAgent", out var autoEl)
+                        && autoEl.ValueKind == JsonValueKind.False)
+                    {
+                        return;
+                    }
+                }
+                catch { }
+            }
+
+            // Debounce rapid hook bursts so we never spawn duplicate instances
+            Directory.CreateDirectory(DataDir);
+            var lockPath = Path.Combine(DataDir, "autowake.lock");
+            if (File.Exists(lockPath))
+            {
+                var age = DateTime.UtcNow - File.GetLastWriteTimeUtc(lockPath);
+                if (age < TimeSpan.FromSeconds(25))
+                    return;
+            }
+
+            var mainExe = Path.Combine(AppContext.BaseDirectory, "TaskbarAgent.exe");
+            if (!File.Exists(mainExe)) return;
+
+            File.WriteAllText(lockPath, DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(), Utf8NoBom);
+
+            Process.Start(new ProcessStartInfo(mainExe)
+            {
+                WorkingDirectory = AppContext.BaseDirectory,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            });
+        }
+        catch { }
     }
 
     private static string Truncate(string s, int max)

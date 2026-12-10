@@ -28,6 +28,7 @@ public partial class IslandWindow : Window
     private readonly DispatcherTimer _hoverOpenTimer;
     private readonly DispatcherTimer _hoverVelocityTimer;
     private readonly DispatcherTimer _shimmerTimer;
+    private readonly DispatcherTimer _elapsedTimer;
     private readonly DispatcherTimer _anchorGuardianTimer;
     private readonly DispatcherTimer _peekCollapseTimer;
 
@@ -44,6 +45,7 @@ public partial class IslandWindow : Window
     private bool _isDraggingManual;
     private bool _userHidden;
     private bool _lastIsWorking;
+    private bool _lastMotionActive;
     private int _lastElapsedSeconds = -1;
     private string _lastVisualSignature = string.Empty;
 
@@ -76,6 +78,7 @@ public partial class IslandWindow : Window
     public Rect CurrentIslandRectDip => _targetBoundsDip.Width > 0 ? _targetBoundsDip : new Rect(Left, Top, ActualWidth > 0 ? ActualWidth : Width, ActualHeight > 0 ? ActualHeight : Height);
     public bool IsPointerInsideIsland => _isHovered;
     public string CurrentDetailText => HDetailText.Text;
+    public bool IsMotionActive => _shimmerTimer.IsEnabled;
 
     public IslandWindow(
         SettingsService settings,
@@ -118,8 +121,13 @@ public partial class IslandWindow : Window
             }
         };
 
-        _shimmerTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(30) };
+        // Motion bar runs ONLY when user attention is genuinely needed (WaitingInput/Error) or during brief Done arrival peek
+        _shimmerTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(32) };
         _shimmerTimer.Tick += OnShimmerTick;
+
+        // Calm 1Hz timer ticks elapsed seconds quietly while thinking/working (ZERO distracting animation!)
+        _elapsedTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _elapsedTimer.Tick += (_, _) => UpdateElapsedLabel();
 
         // Auto-collapse Tier 1 completion peeks back to compact pill after 3.5s (pauses if hovered per WCAG 1.4.13)
         _peekCollapseTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
@@ -130,6 +138,7 @@ public partial class IslandWindow : Window
             {
                 _peekCollapseTimer.Stop();
                 RenderSessionText(_currentSession, _sessionCount);
+                SyncMotionState();
                 ApplyBounds(animate: true);
                 UpdateSurfaceAppearance();
             }
@@ -171,6 +180,8 @@ public partial class IslandWindow : Window
         _settings.SettingsChanged += _ => Dispatcher.BeginInvoke(() =>
         {
             ApplyTheme(_theme.Current);
+            SyncMotionState();
+            MaintainAnchorAndZOrder();
             RepositionImmediately();
         });
     }
@@ -281,18 +292,25 @@ public partial class IslandWindow : Window
         }
         _targetBoundsDip = new Rect(Left, Top, Width, Height);
 
-        if (session.IsActiveWork)
+        if (session.IsUrgentAlert || session.State == AgentState.Done)
         {
             double trackW = Math.Max(34, Width - (theme.IsWindows11 ? 16 : 0));
             ProgressBar.Width = Math.Clamp(trackW * 0.42, 18, 68);
             ProgressTrack.Opacity = 0.95;
             ProgressTransform.X = Math.Round((trackW - ProgressBar.Width) * 0.45);
+        }
+        else
+        {
+            ProgressTrack.Opacity = 0;
+        }
+
+        if (session.IsActiveWork)
+        {
             HElapsedText.Text = "12s";
             HElapsedText.Visibility = Visibility.Visible;
         }
         else
         {
-            ProgressTrack.Opacity = 0;
             HElapsedText.Visibility = Visibility.Collapsed;
         }
     }
@@ -310,6 +328,10 @@ public partial class IslandWindow : Window
             _anchor.EnsureAboveTaskbar(_hwnd, _currentGeometry.TaskbarHandle);
     }
 
+    private const int GlobalToggleHotkeyId = 0x5441; // 'TA' (Ctrl+Alt+Space)
+    private bool _hotkeyRegistered;
+    public bool EnableGlobalHotkey { get; set; } = true;
+
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
         _hwnd = new WindowInteropHelper(this).Handle;
@@ -319,6 +341,15 @@ public partial class IslandWindow : Window
         // NEVER steals focus and NEVER fires FlyoutWindow.Deactivated ahead of ToggleFlyout()!
         _hwndSource = HwndSource.FromHwnd(_hwnd);
         _hwndSource?.AddHook(WndProc);
+
+        if (EnableGlobalHotkey)
+        {
+            _hotkeyRegistered = Win32Native.RegisterHotKey(
+                _hwnd,
+                GlobalToggleHotkeyId,
+                Win32Native.MOD_CONTROL | Win32Native.MOD_ALT | Win32Native.MOD_NOREPEAT,
+                Win32Native.VK_SPACE);
+        }
 
         // Position cleanly on taskbar before first rendered frame (zero top-left flash!)
         _currentGeometry = _anchor.QueryTaskbarGeometry();
@@ -342,6 +373,13 @@ public partial class IslandWindow : Window
             handled = true;
             return Win32Native.MA_NOACTIVATE;
         }
+        if (msg == Win32Native.WM_HOTKEY && wParam == GlobalToggleHotkeyId)
+        {
+            handled = true;
+            SuppressHoverTemporarily();
+            IslandClicked?.Invoke();
+            return nint.Zero;
+        }
         return nint.Zero;
     }
 
@@ -356,7 +394,12 @@ public partial class IslandWindow : Window
         if (_userHidden) return;
 
         var geo = _anchor.QueryTaskbarGeometry();
-        bool shouldHide = (_settings.Current.HideInFullscreen && geo.IsFullscreenActive) || geo.IsHiddenByAutoHide;
+        bool hideForZenPresence = _settings.Current.PresenceMode == IslandPresenceMode.OnlyWhenAgentActive
+            && !_sessions.HasActiveAgentOrIde
+            && !_isFlyoutOpen;
+        bool shouldHide = (_settings.Current.HideInFullscreen && geo.IsFullscreenActive)
+            || geo.IsHiddenByAutoHide
+            || hideForZenPresence;
 
         if (shouldHide)
         {
@@ -401,6 +444,10 @@ public partial class IslandWindow : Window
 
     private void UpdateFromSessions()
     {
+        // Immediately sync Zen presence visibility whenever sessions/ambient agent state changes
+        if (_settings.Current.PresenceMode == IslandPresenceMode.OnlyWhenAgentActive)
+            MaintainAnchorAndZOrder();
+
         var all = _sessions.GetSessions();
         int unreadAlerts = _sessions.GetUnreadNotificationCount();
         _sessionCount = unreadAlerts > 0 ? unreadAlerts : (all.Count > 1 ? all.Count : 0);
@@ -422,6 +469,7 @@ public partial class IslandWindow : Window
         else if (!isPeeking && _peekCollapseTimer.IsEnabled)
             _peekCollapseTimer.Stop();
 
+        // Calm elapsed timer ticks silently at 1Hz while working (ZERO visual distraction!)
         if (isWorking != _lastIsWorking)
         {
             _lastIsWorking = isWorking;
@@ -429,15 +477,44 @@ public partial class IslandWindow : Window
             {
                 _lastElapsedSeconds = -1;
                 UpdateElapsedLabel();
-                AnimateOpacity(ProgressTrack, 0.95, 160);
-                if (!_shimmerTimer.IsEnabled) _shimmerTimer.Start();
+                if (!_elapsedTimer.IsEnabled) _elapsedTimer.Start();
             }
             else
             {
+                _elapsedTimer.Stop();
                 HElapsedText.Visibility = Visibility.Collapsed;
-                AnimateOpacity(ProgressTrack, 0.0, 140);
-                _shimmerTimer.Stop();
             }
+        }
+
+        SyncMotionState();
+    }
+
+    /// <summary>
+    /// Inverted Calm-Tech Motion: completely STILL while idle or thinking/working (never hijacks peripheral vision!),
+    /// and animates gently ONLY when user action is needed (WaitingInput / Error) or during the brief Done arrival peek.
+    /// </summary>
+    private void SyncMotionState()
+    {
+        bool shouldAnimate = _currentSession.IsUrgentAlert
+            || (IsCurrentlyPeeking(_currentSession) && !_settings.Current.SilentMode);
+
+        HorizontalMascot.Animate = shouldAnimate && !_currentGeometry.IsVertical;
+        VerticalMascot.Animate = shouldAnimate && _currentGeometry.IsVertical;
+
+        if (shouldAnimate == _lastMotionActive)
+            return;
+
+        _lastMotionActive = shouldAnimate;
+        if (shouldAnimate)
+        {
+            _shimmerPos = -60;
+            AnimateOpacity(ProgressTrack, 0.95, 160);
+            if (!_shimmerTimer.IsEnabled) _shimmerTimer.Start();
+        }
+        else
+        {
+            AnimateOpacity(ProgressTrack, 0.0, 140);
+            _shimmerTimer.Stop();
         }
     }
 
@@ -518,8 +595,7 @@ public partial class IslandWindow : Window
     {
         HorizontalLayout.Visibility = vertical ? Visibility.Collapsed : Visibility.Visible;
         VerticalLayout.Visibility = vertical ? Visibility.Visible : Visibility.Collapsed;
-        HorizontalMascot.Animate = !vertical;
-        VerticalMascot.Animate = vertical;
+        SyncMotionState();
     }
 
     private void ApplyTheme(ShellThemeSnapshot theme)
@@ -596,14 +672,16 @@ public partial class IslandWindow : Window
             IslandSurface.BorderBrush = System.Windows.Media.Brushes.Transparent;
         }
 
-        // Bottom brand/status indicator rail (Win10 flush line / Win11 subtle centered brand pill)
-        if (!_currentGeometry.IsVertical && !isWorking)
+        // Static bottom rail whenever NOT actively sweeping for attention/completion-peek (calm & still while thinking!)
+        bool isSweepingMotion = isAttention || (isPeeking && !_settings.Current.SilentMode);
+        if (!_currentGeometry.IsVertical && !isSweepingMotion)
         {
             Win10BottomBar.Visibility = Visibility.Visible;
             Win10BottomBar.Background = FrozenBrush(indicatorColor);
+            Win10BottomBar.Opacity = (_settings.Current.SilentMode && !isAttention) ? 0.35 : (isWorking ? 0.72 : 1.0);
             Win10BottomBar.CornerRadius = isWin10 ? new CornerRadius(0) : new CornerRadius(1);
             Win10BottomBar.Margin = isWin10 ? new Thickness(0) : new Thickness(0, 0, 0, 1);
-            if (isWin10 && (_isHovered || _isFlyoutOpen || isAttention || isPeeking || isDone))
+            if (isWin10 && (_isHovered || _isFlyoutOpen || isWorking || isDone))
             {
                 Win10BottomBar.HorizontalAlignment = System.Windows.HorizontalAlignment.Stretch;
                 Win10BottomBar.Width = double.NaN;
@@ -611,7 +689,7 @@ public partial class IslandWindow : Window
             else
             {
                 Win10BottomBar.HorizontalAlignment = System.Windows.HorizontalAlignment.Center;
-                Win10BottomBar.Width = isAttention ? 50 : (isDone || isPeeking ? 42 : 32);
+                Win10BottomBar.Width = isDone ? 42 : 32;
             }
         }
         else
@@ -769,7 +847,6 @@ public partial class IslandWindow : Window
         if (_shimmerPos > trackW + 10)
             _shimmerPos = -barW - 4;
         ProgressTransform.X = _shimmerPos;
-        UpdateElapsedLabel();
     }
 
     private void OnIslandMouseEnter(object sender, MouseEventArgs e)
@@ -974,11 +1051,17 @@ public partial class IslandWindow : Window
         StopMorph();
         _anchorGuardianTimer.Stop();
         _shimmerTimer.Stop();
+        _elapsedTimer.Stop();
         _hoverOpenTimer.Stop();
         _hoverVelocityTimer.Stop();
         _peekCollapseTimer.Stop();
         _hwndSource?.RemoveHook(WndProc);
         _hwndSource = null;
+        if (_hotkeyRegistered && _hwnd != nint.Zero)
+        {
+            Win32Native.UnregisterHotKey(_hwnd, GlobalToggleHotkeyId);
+            _hotkeyRegistered = false;
+        }
         if (_winEventHook != nint.Zero)
         {
             Win32Native.UnhookWinEvent(_winEventHook);

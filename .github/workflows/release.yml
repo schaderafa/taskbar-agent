@@ -1,0 +1,62 @@
+name: Release Portable Windows Build
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version tag (e.g. v1.2.0)'
+        required: true
+        default: 'v1.2.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          $rawTag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $clean = $rawTag.TrimStart('v', 'V')
+          "tag=$rawTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$clean" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Publish TaskbarAgent.Hook (win-x64 self-contained)
+        shell: pwsh
+        run: |
+          dotnet publish src/TaskbarAgent.Hook/TaskbarAgent.Hook.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:Version=${{ steps.ver.outputs.version }} -o dist/hook --nologo
+
+      - name: Publish TaskbarAgent (win-x64 portable self-contained)
+        shell: pwsh
+        run: |
+          dotnet publish src/TaskbarAgent/TaskbarAgent.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:Version=${{ steps.ver.outputs.version }} -o dist/app --nologo
+          Copy-Item dist/hook/TaskbarAgent.Hook.exe dist/app/TaskbarAgent.Hook.exe -Force
+          Copy-Item scripts/install.ps1 dist/app/install.ps1 -Force
+          Copy-Item README.md dist/app/README.md -Force -ErrorAction SilentlyContinue
+
+      - name: Package portable ZIP
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist/app/*" -DestinationPath "TaskbarAgent-win-x64.zip" -Force
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Taskbar Agent ${{ steps.ver.outputs.tag }}
+          generate_release_notes: true
+          files: TaskbarAgent-win-x64.zip

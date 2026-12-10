@@ -63,6 +63,13 @@ public enum ShellStyleMode
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
+public enum IslandPresenceMode
+{
+    AlwaysVisible,
+    OnlyWhenAgentActive
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
 public enum ToolCategory
 {
     Cli,
@@ -225,15 +232,24 @@ public sealed class HookStatusInfo
 
 public sealed class AppSettings
 {
+    public int SchemaVersion { get; set; } = 2;
     public AppThemeMode Theme { get; set; } = AppThemeMode.Auto;
     public ShellStyleMode ShellStyle { get; set; } = ShellStyleMode.Auto;
     public IslandPositionMode PositionMode { get; set; } = IslandPositionMode.AutoWeatherSlot;
+    public IslandPresenceMode PresenceMode { get; set; } = IslandPresenceMode.AlwaysVisible;
     // Click-to-toggle is primary per Microsoft Fluent / NN/g / Calm Tech research (avoids accidental taskbar sweeps)
     public bool OpenOnHover { get; set; } = false;
     public bool HideInFullscreen { get; set; } = true;
     public bool CoverWeatherWidget { get; set; } = true;
     public bool EnableSubtleSounds { get; set; } = true;
+    public bool SilentMode { get; set; } = false;
     public bool StartWithWindows { get; set; } = false;
+    public bool AutoLaunchWithAgent { get; set; } = true;
+    public bool ReplaceWindowsNotifications { get; set; } = false;
+    public bool NotificationReplacementPrompted { get; set; } = false;
+    public bool AutoCheckUpdates { get; set; } = true;
+    public DateTimeOffset LastUpdateCheckUtc { get; set; } = DateTimeOffset.MinValue;
+    public string? SkippedUpdateTag { get; set; }
     public bool OnboardingDismissed { get; set; } = false;
     public int BridgePort { get; set; } = 47821;
     public double ManualOffsetX { get; set; } = 16;

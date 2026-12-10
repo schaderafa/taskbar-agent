@@ -41,6 +41,9 @@ public partial class FlyoutWindow : Window
     private readonly ToolLauncherService _launcher;
     private readonly ChatRunnerService _chat;
     private readonly HookManagerService _hooks;
+    private readonly NotificationReplacementService _notifications;
+    private readonly UpdateService _updates;
+    private bool _updateCheckInFlight;
 
     private readonly DispatcherTimer _hoverCloseTimer;
     private readonly DispatcherTimer _toastTimer;
@@ -72,6 +75,7 @@ public partial class FlyoutWindow : Window
 
     public event Action<bool>? OpenStateChanged;
     public event Action? RealignRequested;
+    public event Action? RestartForUpdateRequested;
     public Func<bool>? IsTriggerHovered { get; set; }
 
     public bool IsFlyoutOpen => _isOpen;
@@ -89,7 +93,9 @@ public partial class FlyoutWindow : Window
         SessionMonitorService sessions,
         ToolLauncherService launcher,
         ChatRunnerService chat,
-        HookManagerService hooks)
+        HookManagerService hooks,
+        NotificationReplacementService? notifications = null,
+        UpdateService? updates = null)
     {
         InitializeComponent();
         _settings = settings;
@@ -99,6 +105,13 @@ public partial class FlyoutWindow : Window
         _launcher = launcher;
         _chat = chat;
         _hooks = hooks;
+        _notifications = notifications ?? new NotificationReplacementService(settings.DataDirectory);
+        _updates = updates ?? new UpdateService(settings);
+        _updates.UpdateAvailabilityChanged += _ => Dispatcher.BeginInvoke(() =>
+        {
+            UpdateSettingsHookIndicator();
+            if (_isOpen && _activeViewIndex == 3) RefreshUpdateStatusUi();
+        });
 
         // NN/g hover-exit grace period (380ms) so hover-opened previews never stick open
         _hoverCloseTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(380) };
@@ -569,8 +582,11 @@ public partial class FlyoutWindow : Window
             .Select(t => t.Provider)
             .ToHashSet();
         var hooks = _hooks.GetHookStatuses(_launcher);
-        bool hasUnconnectedActive = hooks.Any(h => !h.IsInstalled && runningProviders.Contains(h.Provider));
-        SettingsHookDot.Visibility = !_settings.Current.OnboardingDismissed && hasUnconnectedActive
+        bool hasUnconnectedActive = !_settings.Current.OnboardingDismissed
+            && hooks.Any(h => !h.IsInstalled && runningProviders.Contains(h.Provider));
+        bool hasUpdate = _updates.LatestResult?.UpdateAvailable == true;
+
+        SettingsHookDot.Visibility = (hasUnconnectedActive || hasUpdate)
             ? Visibility.Visible
             : Visibility.Collapsed;
     }
@@ -608,10 +624,12 @@ public partial class FlyoutWindow : Window
         var primary = _sessions.GetPrimarySession();
         int unread = _sessions.GetUnreadNotificationCount();
 
+        bool showNotifPrompt = ShouldShowNotificationReplacementPrompt();
+
         // Diff guard: NEVER clear/recreate visual buttons while unchanged (prevents swallowing clicks!)
         var sig = string.Join("|", sessions.Select(s =>
             $"{s.Id}:{(int)s.State}:{(int)s.EffectiveBrand}:{s.Headline}:{s.Detail}:{s.UnreadNotification}:{s.WindowHandle != nint.Zero}"))
-            + $"#{primary.Id}#{(int)primary.EffectiveBrand}#{IsChatTabVisible}#{unread}#{ActiveTheme.IsDark}#{ActiveTheme.IsWindows11}";
+            + $"#{primary.Id}#{(int)primary.EffectiveBrand}#{IsChatTabVisible}#{showNotifPrompt}#{unread}#{ActiveTheme.IsDark}#{ActiveTheme.IsWindows11}";
         if (!force && sig == _lastRenderedSessionsSig)
             return;
         _lastRenderedSessionsSig = sig;
@@ -659,8 +677,93 @@ public partial class FlyoutWindow : Window
             }
         }
 
+        if (showNotifPrompt)
+            AgentsListPanel.Children.Add(BuildNotificationReplacementPromptCard());
+
         if (_isOpen && AgentsView.Visibility == Visibility.Visible)
             UpdateAdaptiveSizeAndPosition();
+    }
+
+    private bool ShouldShowNotificationReplacementPrompt()
+        => !_isSnapshotPreview
+            && !_settings.Current.NotificationReplacementPrompted
+            && !_settings.Current.ReplaceWindowsNotifications
+            && _notifications.GetDetectedTargetAppIds().Count > 0;
+
+    private UIElement BuildNotificationReplacementPromptCard()
+    {
+        var card = new Border
+        {
+            CornerRadius = ActiveTheme.ControlCornerRadius,
+            Background = (MediaBrush)FindResource("FlyoutSurfaceSubtleBrush"),
+            BorderBrush = (MediaBrush)FindResource("DividerBrush"),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(11, 8, 10, 8),
+            Margin = new Thickness(0, 6, 0, 0)
+        };
+
+        var stack = new StackPanel();
+        stack.Children.Add(new TextBlock
+        {
+            Text = "Substituir popups do Windows?",
+            FontSize = 11.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = (MediaBrush)FindResource("TextPrimaryBrush")
+        });
+        stack.Children.Add(new TextBlock
+        {
+            Text = "Silencia toasts nativos de IDEs e agentes (reversível).",
+            FontSize = 10.8,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = (MediaBrush)FindResource("TextMutedBrush"),
+            Margin = new Thickness(0, 2, 0, 7)
+        });
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal };
+        var enableBtn = new WpfButton
+        {
+            Style = (Style)FindResource("FlatButtonStyle"),
+            Content = "Substituir",
+            FontSize = 11,
+            Padding = new Thickness(9, 3, 9, 3),
+            Margin = new Thickness(0, 0, 6, 0)
+        };
+        enableBtn.Click += (_, _) =>
+        {
+            var (ok, _, msg) = _notifications.Enable();
+            _settings.Update(s =>
+            {
+                s.NotificationReplacementPrompted = true;
+                s.ReplaceWindowsNotifications = ok;
+            });
+            RefreshLiveViews(force: true);
+            ShowToast(msg, ok ? ToastKind.Success : ToastKind.Error, ok ? "Desfazer" : null, ok ? () =>
+            {
+                _notifications.Disable();
+                _settings.Update(s => s.ReplaceWindowsNotifications = false);
+                ShowToast("Notificações originais do Windows restauradas.", ToastKind.Info);
+            } : null);
+        };
+        actions.Children.Add(enableBtn);
+
+        var dismissBtn = new WpfButton
+        {
+            Style = (Style)FindResource("GhostButtonStyle"),
+            Content = "Agora não",
+            FontSize = 11,
+            Foreground = (MediaBrush)FindResource("TextMutedBrush"),
+            Padding = new Thickness(7, 3, 7, 3)
+        };
+        dismissBtn.Click += (_, _) =>
+        {
+            _settings.Update(s => s.NotificationReplacementPrompted = true);
+            RefreshLiveViews(force: true);
+        };
+        actions.Children.Add(dismissBtn);
+
+        stack.Children.Add(actions);
+        card.Child = stack;
+        return card;
     }
 
     private UIElement BuildEmptyAgentsState()
@@ -788,7 +891,7 @@ public partial class FlyoutWindow : Window
             Provider = session.Provider,
             Brand = brand,
             AgentState = session.State,
-            Animate = true,
+            Animate = session.IsUrgentAlert,
             Width = 22,
             Height = 18,
             VerticalAlignment = VerticalAlignment.Center,
@@ -1752,16 +1855,23 @@ public partial class FlyoutWindow : Window
             SelectComboByTag(ThemeCombo, _settings.Current.Theme.ToString());
             SelectComboByTag(ShellStyleCombo, _settings.Current.ShellStyle.ToString());
             SelectComboByTag(PositionCombo, _settings.Current.PositionMode.ToString());
+            SelectComboByTag(PresenceCombo, _settings.Current.PresenceMode.ToString());
+            ReplaceNotificationsCheck.IsChecked = _settings.Current.ReplaceWindowsNotifications;
+            AutoWakeCheck.IsChecked = _settings.Current.AutoLaunchWithAgent;
+            SilentModeCheck.IsChecked = _settings.Current.SilentMode;
             HoverOpenCheck.IsChecked = _settings.Current.OpenOnHover;
             CoverWeatherCheck.IsChecked = _settings.Current.CoverWeatherWidget;
             SubtleSoundsCheck.IsChecked = _settings.Current.EnableSubtleSounds;
             FullscreenCheck.IsChecked = _settings.Current.HideInFullscreen;
             StartupCheck.IsChecked = _settings.Current.StartWithWindows;
+            AutoCheckUpdatesCheck.IsChecked = _settings.Current.AutoCheckUpdates;
         }
         finally
         {
             _suppressSelectionEvents = false;
         }
+
+        RefreshUpdateStatusUi();
 
         var installedHooks = GetRelevantHookStatuses();
         HooksSection.Visibility = Visibility.Visible;
@@ -2264,6 +2374,90 @@ public partial class FlyoutWindow : Window
         await _chat.SendMessageAsync(_activeThread, text, () => Dispatcher.BeginInvoke(() => RenderChatMessages(forceFullRebuild: false)));
     }
 
+    private void RefreshUpdateStatusUi()
+    {
+        VersionTitleText.Text = $"Taskbar Agent v{UpdateService.CurrentVersionString}";
+        var res = _updates.LatestResult;
+        if (_updateCheckInFlight)
+        {
+            VersionStatusText.Text = "Verificando...";
+            VersionStatusText.Foreground = (MediaBrush)FindResource("TextMutedBrush");
+            UpdateActionBtn.IsEnabled = false;
+            UpdateActionBtn.Content = "Verificando";
+            return;
+        }
+
+        UpdateActionBtn.IsEnabled = true;
+        if (res is { UpdateAvailable: true })
+        {
+            VersionStatusText.Text = res.Summary ?? $"Nova versão v{res.LatestVersion} disponível";
+            VersionStatusText.Foreground = (MediaBrush)FindResource("AccentTextBrush");
+            UpdateActionBtn.Style = (Style)FindResource("AccentButtonStyle");
+            UpdateActionBtn.Content = "Atualizar";
+        }
+        else
+        {
+            VersionStatusText.Text = res?.Summary ?? "Atualizado";
+            VersionStatusText.Foreground = (MediaBrush)FindResource("TextMutedBrush");
+            UpdateActionBtn.Style = (Style)FindResource("FlatButtonStyle");
+            UpdateActionBtn.Content = "Verificar";
+        }
+    }
+
+    private async void OnUpdateActionClick(object sender, RoutedEventArgs e)
+    {
+        if (_updateCheckInFlight) return;
+
+        var currentRes = _updates.LatestResult;
+        if (currentRes is { UpdateAvailable: true })
+        {
+            _updateCheckInFlight = true;
+            RefreshUpdateStatusUi();
+            var (started, msg) = await _updates.ApplyUpdateAndRestartAsync(currentRes);
+            _updateCheckInFlight = false;
+            RefreshUpdateStatusUi();
+            ShowToast(msg, started ? ToastKind.Success : ToastKind.Error);
+            if (started && (!string.IsNullOrWhiteSpace(currentRes.DownloadUrl) || currentRes.IsGitRepoUpdate))
+            {
+                await Task.Delay(700);
+                RestartForUpdateRequested?.Invoke();
+            }
+            return;
+        }
+
+        _updateCheckInFlight = true;
+        RefreshUpdateStatusUi();
+        var next = await _updates.CheckForUpdatesAsync(force: true);
+        _updateCheckInFlight = false;
+        RefreshUpdateStatusUi();
+        ShowToast(next.Summary ?? "Verificação concluída.", next.UpdateAvailable ? ToastKind.Info : ToastKind.Success);
+    }
+
+    private void OnReplaceNotificationsToggleClick(object sender, RoutedEventArgs e)
+    {
+        if (_suppressSelectionEvents) return;
+        bool wantReplace = ReplaceNotificationsCheck.IsChecked == true;
+        if (wantReplace)
+        {
+            var (ok, _, msg) = _notifications.Enable();
+            _settings.Update(s =>
+            {
+                s.NotificationReplacementPrompted = true;
+                s.ReplaceWindowsNotifications = ok;
+            });
+            _suppressSelectionEvents = true;
+            ReplaceNotificationsCheck.IsChecked = ok;
+            _suppressSelectionEvents = false;
+            ShowToast(msg, ok ? ToastKind.Success : ToastKind.Error);
+        }
+        else
+        {
+            var (ok, _, msg) = _notifications.Disable();
+            _settings.Update(s => s.ReplaceWindowsNotifications = false);
+            ShowToast(msg, ok ? ToastKind.Info : ToastKind.Error);
+        }
+    }
+
     private void OnSettingComboChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressSelectionEvents) return;
@@ -2275,6 +2469,8 @@ public partial class FlyoutWindow : Window
                 s.ShellStyle = sm;
             if (PositionCombo.SelectedItem is ComboBoxItem pi && Enum.TryParse<IslandPositionMode>(pi.Tag?.ToString(), out var pm))
                 s.PositionMode = pm;
+            if (PresenceCombo.SelectedItem is ComboBoxItem pri && Enum.TryParse<IslandPresenceMode>(pri.Tag?.ToString(), out var prm))
+                s.PresenceMode = prm;
         });
     }
 
@@ -2283,11 +2479,14 @@ public partial class FlyoutWindow : Window
         if (_suppressSelectionEvents) return;
         _settings.Update(s =>
         {
+            s.AutoLaunchWithAgent = AutoWakeCheck.IsChecked == true;
+            s.SilentMode = SilentModeCheck.IsChecked == true;
             s.OpenOnHover = HoverOpenCheck.IsChecked == true;
             s.CoverWeatherWidget = CoverWeatherCheck.IsChecked == true;
             s.EnableSubtleSounds = SubtleSoundsCheck.IsChecked == true;
             s.HideInFullscreen = FullscreenCheck.IsChecked == true;
             s.StartWithWindows = StartupCheck.IsChecked == true;
+            s.AutoCheckUpdates = AutoCheckUpdatesCheck.IsChecked == true;
         });
     }
 

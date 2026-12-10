@@ -12,7 +12,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>TaskbarAgent</AssemblyName>
     <RootNamespace>TaskbarAgent</RootNamespace>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <Product>Taskbar Agent</Product>
     <Description>Minimalist Dynamic Island on the Windows Taskbar for AI CLIs, Desktop Apps, and IDEs.</Description>
     <SuppressTfmSupportBuildWarnings>true</SuppressTfmSupportBuildWarnings>
