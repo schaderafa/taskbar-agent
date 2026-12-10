@@ -7,39 +7,90 @@
         <SolidColorBrush x:Key="TaskbarSurfaceBrush" Color="#202020"/>
         <SolidColorBrush x:Key="IslandIdleBrush" Color="#02202020"/>
         <SolidColorBrush x:Key="IslandActiveBrush" Color="#2B2B2B"/>
-        <SolidColorBrush x:Key="IslandHoverBrush" Color="#323232"/>
-        <SolidColorBrush x:Key="IslandBorderBrush" Color="#26FFFFFF"/>
+        <SolidColorBrush x:Key="IslandHoverBrush" Color="#333333"/>
+        <SolidColorBrush x:Key="IslandBorderBrush" Color="#2AFFFFFF"/>
 
         <SolidColorBrush x:Key="FlyoutBgBrush" Color="#202020"/>
-        <SolidColorBrush x:Key="FlyoutElevatedBrush" Color="#272727"/>
-        <SolidColorBrush x:Key="FlyoutControlBrush" Color="#2E2E2E"/>
-        <SolidColorBrush x:Key="FlyoutControlHoverBrush" Color="#383838"/>
-        <SolidColorBrush x:Key="FlyoutBorderBrush" Color="#383838"/>
+        <SolidColorBrush x:Key="FlyoutSurfaceSubtleBrush" Color="#191919"/>
+        <SolidColorBrush x:Key="FlyoutElevatedBrush" Color="#282828"/>
+        <SolidColorBrush x:Key="FlyoutControlBrush" Color="#303030"/>
+        <SolidColorBrush x:Key="FlyoutControlHoverBrush" Color="#3B3B3B"/>
+        <SolidColorBrush x:Key="FlyoutControlPressedBrush" Color="#262626"/>
+        <SolidColorBrush x:Key="FlyoutBorderBrush" Color="#3D3D3D"/>
+        <SolidColorBrush x:Key="DividerBrush" Color="#303030"/>
+        <SolidColorBrush x:Key="FocusRingBrush" Color="#60CDFF"/>
 
-        <SolidColorBrush x:Key="TextPrimaryBrush" Color="#F3F3F3"/>
-        <SolidColorBrush x:Key="TextSecondaryBrush" Color="#B3B3B3"/>
-        <SolidColorBrush x:Key="TextMutedBrush" Color="#8A8A8A"/>
+        <SolidColorBrush x:Key="TextPrimaryBrush" Color="#F5F5F5"/>
+        <SolidColorBrush x:Key="TextSecondaryBrush" Color="#C2C2C2"/>
+        <SolidColorBrush x:Key="TextMutedBrush" Color="#999999"/>
 
         <SolidColorBrush x:Key="AccentBrush" Color="#60CDFF"/>
         <SolidColorBrush x:Key="AccentTextBrush" Color="#7DD6FF"/>
-        <SolidColorBrush x:Key="AccentForegroundBrush" Color="#111111"/>
-        <SolidColorBrush x:Key="AccentSubtleBrush" Color="#2A60CDFF"/>
+        <SolidColorBrush x:Key="AccentForegroundBrush" Color="#141414"/>
+        <SolidColorBrush x:Key="AccentSubtleBrush" Color="#2660CDFF"/>
+
+        <SolidColorBrush x:Key="SuccessAccentBrush" Color="#3BC983"/>
+        <SolidColorBrush x:Key="SuccessSubtleBrush" Color="#243BC983"/>
+        <SolidColorBrush x:Key="WarningAccentBrush" Color="#F5B041"/>
+        <SolidColorBrush x:Key="WarningSubtleBrush" Color="#24F5B041"/>
+        <SolidColorBrush x:Key="ErrorAccentBrush" Color="#F26B6B"/>
+        <SolidColorBrush x:Key="ErrorSubtleBrush" Color="#28F26B6B"/>
 
         <SolidColorBrush x:Key="ClaudeAccentBrush" Color="#D97757"/>
+        <SolidColorBrush x:Key="AntigravityAccentBrush" Color="#38BDF8"/>
         <SolidColorBrush x:Key="GeminiAccentBrush" Color="#669DF6"/>
         <SolidColorBrush x:Key="OpenAiAccentBrush" Color="#2AB88F"/>
         <SolidColorBrush x:Key="IdeAccentBrush" Color="#60CDFF"/>
-        <SolidColorBrush x:Key="ErrorAccentBrush" Color="#F26B6B"/>
 
         <CornerRadius x:Key="IslandCornerRadius">6</CornerRadius>
         <CornerRadius x:Key="FlyoutCornerRadius">10</CornerRadius>
         <CornerRadius x:Key="ControlCornerRadius">6</CornerRadius>
         <FontFamily x:Key="UiFontFamily">Segoe UI Variable Text, Segoe UI</FontFamily>
 
+        <!-- Accessible Fluent Keyboard Focus Ring (replaces dotted Win32 default) -->
+        <Style x:Key="ThemeFocusVisualStyle">
+            <Setter Property="Control.Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Border Margin="-2"
+                                CornerRadius="{DynamicResource ControlCornerRadius}"
+                                BorderBrush="{DynamicResource FocusRingBrush}"
+                                BorderThickness="1.75"
+                                SnapsToDevicePixels="True"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Minimalist Fluent ToolTip -->
+        <Style TargetType="ToolTip">
+            <Setter Property="FontFamily" Value="{DynamicResource UiFontFamily}"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource FlyoutElevatedBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource FlyoutBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="9,6"/>
+            <Setter Property="HasDropShadow" Value="True"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToolTip">
+                        <Border CornerRadius="{DynamicResource ControlCornerRadius}"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- Minimalist Scrollbar Style -->
         <Style TargetType="ScrollBar">
-            <Setter Property="Width" Value="5"/>
-            <Setter Property="MinWidth" Value="5"/>
+            <Setter Property="Width" Value="6"/>
+            <Setter Property="MinWidth" Value="6"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Template">
                 <Setter.Value>
@@ -50,9 +101,15 @@
                                     <Thumb>
                                         <Thumb.Template>
                                             <ControlTemplate TargetType="Thumb">
-                                                <Border CornerRadius="2.5"
+                                                <Border x:Name="ThumbBd"
+                                                        CornerRadius="3"
                                                         Background="{DynamicResource FlyoutBorderBrush}"
-                                                        Margin="0,2"/>
+                                                        Margin="1,2"/>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="ThumbBd" Property="Background" Value="{DynamicResource TextMutedBrush}"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
                                             </ControlTemplate>
                                         </Thumb.Template>
                                     </Thumb>
@@ -64,7 +121,7 @@
             </Setter>
         </Style>
 
-        <!-- Minimalist Control Button -->
+        <!-- Standard Control Button (Default / Hover / Pressed / Focus / Disabled) -->
         <Style x:Key="FlatButtonStyle" TargetType="Button">
             <Setter Property="FontFamily" Value="{DynamicResource UiFontFamily}"/>
             <Setter Property="FontSize" Value="12"/>
@@ -72,9 +129,10 @@
             <Setter Property="Background" Value="{DynamicResource FlyoutControlBrush}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource FlyoutBorderBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="10,5"/>
+            <Setter Property="Padding" Value="10,6"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="SnapsToDevicePixels" Value="True"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource ThemeFocusVisualStyle}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
@@ -84,14 +142,19 @@
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
                                 Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="{DynamicResource FlyoutControlHoverBrush}"/>
                             </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource FlyoutControlPressedBrush}"/>
+                            </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Opacity" Value="0.45"/>
+                                <Setter Property="Cursor" Value="Arrow"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -99,14 +162,23 @@
             </Setter>
         </Style>
 
-        <!-- Ghost / Subtle Icon Button -->
+        <!-- Ghost / Subtle Icon or Text Button -->
         <Style x:Key="GhostButtonStyle" TargetType="Button" BasedOn="{StaticResource FlatButtonStyle}">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderBrush" Value="Transparent"/>
-            <Setter Property="Padding" Value="7,4"/>
+            <Setter Property="Padding" Value="7,5"/>
         </Style>
 
-        <!-- Accent Primary Button -->
+        <!-- Uniform Top-Bar Icon Button (30x30px tactile target) -->
+        <Style x:Key="HeaderIconButtonStyle" TargetType="Button" BasedOn="{StaticResource GhostButtonStyle}">
+            <Setter Property="Width" Value="30"/>
+            <Setter Property="Height" Value="30"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+
+        <!-- Accent Primary Button (clear muted disabled state, crisp hover/pressed) -->
         <Style x:Key="AccentButtonStyle" TargetType="Button" BasedOn="{StaticResource FlatButtonStyle}">
             <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
             <Setter Property="Foreground" Value="{DynamicResource AccentForegroundBrush}"/>
@@ -118,15 +190,24 @@
                         <Border x:Name="Bd"
                                 CornerRadius="{DynamicResource ControlCornerRadius}"
                                 Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
                                 Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <ContentPresenter x:Name="PART_Content" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Opacity" Value="0.88"/>
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.9"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.78"/>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
-                                <Setter Property="Opacity" Value="0.42"/>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource FlyoutControlBrush}"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource FlyoutBorderBrush}"/>
+                                <Setter TargetName="PART_Content" Property="TextElement.Foreground" Value="{DynamicResource TextMutedBrush}"/>
+                                <Setter Property="Opacity" Value="0.88"/>
+                                <Setter Property="Cursor" Value="Arrow"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -134,31 +215,86 @@
             </Setter>
         </Style>
 
-        <!-- Minimalist Segmented Tab RadioButton -->
+        <!-- Focusable Interactive List Row Button (Active Sessions & Projects) -->
+        <Style x:Key="InteractiveRowButtonStyle" TargetType="Button">
+            <Setter Property="FontFamily" Value="{DynamicResource UiFontFamily}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="10,9"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="SnapsToDevicePixels" Value="True"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource ThemeFocusVisualStyle}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                CornerRadius="{DynamicResource ControlCornerRadius}"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource FlyoutControlBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource FlyoutControlPressedBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Tool Launcher Chip Button -->
+        <Style x:Key="ChipButtonStyle" TargetType="Button" BasedOn="{StaticResource FlatButtonStyle}">
+            <Setter Property="MinHeight" Value="32"/>
+            <Setter Property="Padding" Value="10,6"/>
+            <Setter Property="Margin" Value="0,0,6,6"/>
+        </Style>
+
+        <!-- Segmented Tab RadioButton (inside recessed Fluent rail) -->
         <Style x:Key="NavTabStyle" TargetType="RadioButton">
             <Setter Property="FontFamily" Value="{DynamicResource UiFontFamily}"/>
-            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="FontSize" Value="12"/>
             <Setter Property="FontWeight" Value="Medium"/>
             <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
             <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="Padding" Value="9,5"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="8,5"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource ThemeFocusVisualStyle}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
                         <Border x:Name="Bd"
                                 CornerRadius="{DynamicResource ControlCornerRadius}"
                                 Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
                                 Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsMouseOver" Value="True"/>
+                                    <Condition Property="IsChecked" Value="False"/>
+                                </MultiTrigger.Conditions>
                                 <Setter TargetName="Bd" Property="Background" Value="{DynamicResource FlyoutControlBrush}"/>
                                 <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
-                            </Trigger>
+                            </MultiTrigger>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource FlyoutControlHoverBrush}"/>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource FlyoutElevatedBrush}"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource FlyoutBorderBrush}"/>
                                 <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
                                 <Setter Property="FontWeight" Value="SemiBold"/>
                             </Trigger>
@@ -168,26 +304,96 @@
             </Setter>
         </Style>
 
-        <!-- Minimalist Switch Toggle CheckBox -->
-        <Style x:Key="SwitchCheckBoxStyle" TargetType="CheckBox">
+        <!-- Brand-aware Provider Selector Pill RadioButton -->
+        <Style x:Key="BrandPillRadioStyle" TargetType="RadioButton">
+            <Setter Property="FontFamily" Value="{DynamicResource UiFontFamily}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="Medium"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="9,5"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource ThemeFocusVisualStyle}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Bd"
+                                CornerRadius="{DynamicResource ControlCornerRadius}"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsMouseOver" Value="True"/>
+                                    <Condition Property="IsChecked" Value="False"/>
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource FlyoutControlBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+                            </MultiTrigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Full-Row Clickable Fluent Switch CheckBox (clicking text or switch toggles cleanly) -->
+        <Style x:Key="SwitchRowCheckBoxStyle" TargetType="CheckBox">
+            <Setter Property="FontFamily" Value="{DynamicResource UiFontFamily}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Padding" Value="8,5.5"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource ThemeFocusVisualStyle}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="CheckBox">
-                        <Border x:Name="Track" Width="34" Height="18" CornerRadius="9"
-                                Background="{DynamicResource FlyoutControlBrush}"
-                                BorderBrush="{DynamicResource FlyoutBorderBrush}"
-                                BorderThickness="1">
-                            <Ellipse x:Name="Knob" Width="12" Height="12"
-                                     HorizontalAlignment="Left" Margin="2,0,0,0"
-                                     Fill="{DynamicResource TextSecondaryBrush}"/>
+                        <Border x:Name="RowBd"
+                                CornerRadius="{DynamicResource ControlCornerRadius}"
+                                Background="Transparent"
+                                Padding="{TemplateBinding Padding}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <ContentPresenter Grid.Column="0"
+                                                  VerticalAlignment="Center"
+                                                  Margin="0,0,12,0"/>
+                                <Border x:Name="Track"
+                                        Grid.Column="1"
+                                        Width="36" Height="20" CornerRadius="10"
+                                        VerticalAlignment="Center"
+                                        Background="{DynamicResource FlyoutControlBrush}"
+                                        BorderBrush="{DynamicResource FlyoutBorderBrush}"
+                                        BorderThickness="1">
+                                    <Ellipse x:Name="Knob" Width="12" Height="12"
+                                             HorizontalAlignment="Left" Margin="3,0,0,0"
+                                             Fill="{DynamicResource TextSecondaryBrush}"/>
+                                </Border>
+                            </Grid>
                         </Border>
                         <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="RowBd" Property="Background" Value="{DynamicResource FlyoutControlBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="RowBd" Property="Background" Value="{DynamicResource FlyoutControlPressedBrush}"/>
+                            </Trigger>
                             <Trigger Property="IsChecked" Value="True">
                                 <Setter TargetName="Track" Property="Background" Value="{DynamicResource AccentBrush}"/>
                                 <Setter TargetName="Track" Property="BorderBrush" Value="Transparent"/>
                                 <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
-                                <Setter TargetName="Knob" Property="Margin" Value="0,0,2,0"/>
+                                <Setter TargetName="Knob" Property="Margin" Value="0,0,3,0"/>
                                 <Setter TargetName="Knob" Property="Fill" Value="{DynamicResource AccentForegroundBrush}"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
@@ -196,7 +402,7 @@
             </Setter>
         </Style>
 
-        <!-- Minimalist ComboBox -->
+        <!-- Minimalist ComboBox (with hover, pressed, focus ring & lifted dropdown) -->
         <Style x:Key="MinimalComboStyle" TargetType="ComboBox">
             <Setter Property="FontFamily" Value="{DynamicResource UiFontFamily}"/>
             <Setter Property="FontSize" Value="12"/>
@@ -204,8 +410,10 @@
             <Setter Property="Background" Value="{DynamicResource FlyoutControlBrush}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource FlyoutBorderBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="8,4"/>
+            <Setter Property="Padding" Value="8,5"/>
+            <Setter Property="MinHeight" Value="30"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource ThemeFocusVisualStyle}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ComboBox">
@@ -224,11 +432,14 @@
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*"/>
-                                                    <ColumnDefinition Width="22"/>
+                                                    <ColumnDefinition Width="24"/>
                                                 </Grid.ColumnDefinitions>
                                                 <Path Grid.Column="1" Data="M 0,0 L 4,4 L 8,0"
                                                       Stroke="{DynamicResource TextSecondaryBrush}"
-                                                      StrokeThickness="1.4"
+                                                      StrokeThickness="1.35"
+                                                      StrokeStartLineCap="Round"
+                                                      StrokeEndLineCap="Round"
+                                                      StrokeLineJoin="Round"
                                                       HorizontalAlignment="Center"
                                                       VerticalAlignment="Center"/>
                                             </Grid>
@@ -236,6 +447,9 @@
                                         <ControlTemplate.Triggers>
                                             <Trigger Property="IsMouseOver" Value="True">
                                                 <Setter TargetName="Border" Property="Background" Value="{DynamicResource FlyoutControlHoverBrush}"/>
+                                            </Trigger>
+                                            <Trigger Property="IsChecked" Value="True">
+                                                <Setter TargetName="Border" Property="BorderBrush" Value="{DynamicResource FocusRingBrush}"/>
                                             </Trigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
@@ -245,7 +459,7 @@
                                               IsHitTestVisible="False"
                                               Content="{TemplateBinding SelectionBoxItem}"
                                               ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
-                                              Margin="9,4,24,4"
+                                              Margin="10,4,26,4"
                                               VerticalAlignment="Center"
                                               HorizontalAlignment="Left"/>
                             <Popup x:Name="Popup"
@@ -254,14 +468,17 @@
                                    AllowsTransparency="True"
                                    Focusable="False"
                                    PopupAnimation="Slide">
-                                <Border Margin="0,4,0,0"
+                                <Border Margin="0,4,6,8"
                                         MinWidth="{TemplateBinding ActualWidth}"
-                                        MaxHeight="220"
+                                        MaxHeight="240"
                                         CornerRadius="{DynamicResource ControlCornerRadius}"
                                         Background="{DynamicResource FlyoutElevatedBrush}"
                                         BorderBrush="{DynamicResource FlyoutBorderBrush}"
                                         BorderThickness="1"
-                                        Padding="3">
+                                        Padding="4">
+                                    <Border.Effect>
+                                        <DropShadowEffect Color="#000000" BlurRadius="12" ShadowDepth="3" Direction="270" Opacity="0.28"/>
+                                    </Border.Effect>
                                     <ScrollViewer VerticalScrollBarVisibility="Auto">
                                         <StackPanel IsItemsHost="True"/>
                                     </ScrollViewer>
@@ -275,7 +492,7 @@
                 <Setter.Value>
                     <Style TargetType="ComboBoxItem">
                         <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
-                        <Setter Property="Padding" Value="8,5"/>
+                        <Setter Property="Padding" Value="8,6"/>
                         <Setter Property="Cursor" Value="Hand"/>
                         <Setter Property="Template">
                             <Setter.Value>
@@ -289,12 +506,91 @@
                                         </Trigger>
                                         <Trigger Property="IsSelected" Value="True">
                                             <Setter TargetName="ItemBd" Property="Background" Value="{DynamicResource FlyoutControlBrush}"/>
+                                            <Setter Property="FontWeight" Value="SemiBold"/>
                                         </Trigger>
                                     </ControlTemplate.Triggers>
                                 </ControlTemplate>
                             </Setter.Value>
                         </Setter>
                     </Style>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Native-styled Fluent ContextMenu (for Taskbar Island right-click quick menu) -->
+        <Style x:Key="ThemedContextMenuStyle" TargetType="ContextMenu">
+            <Setter Property="FontFamily" Value="{DynamicResource UiFontFamily}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource FlyoutElevatedBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource FlyoutBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="HasDropShadow" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ContextMenu">
+                        <Border Margin="4"
+                                CornerRadius="{DynamicResource ControlCornerRadius}"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                Padding="4">
+                            <Border.Effect>
+                                <DropShadowEffect Color="#000000" BlurRadius="14" ShadowDepth="4" Direction="270" Opacity="0.30"/>
+                            </Border.Effect>
+                            <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="ThemedMenuItemStyle" TargetType="MenuItem">
+            <Setter Property="FontFamily" Value="{DynamicResource UiFontFamily}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+            <Setter Property="Padding" Value="10,6"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="MenuItem">
+                        <Border x:Name="Bd"
+                                CornerRadius="4"
+                                Background="Transparent"
+                                Padding="{TemplateBinding Padding}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <ContentPresenter Grid.Column="0" ContentSource="Header" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="1"
+                                           Text="{TemplateBinding InputGestureText}"
+                                           Foreground="{DynamicResource TextMutedBrush}"
+                                           FontSize="11"
+                                           Margin="16,0,0,0"
+                                           VerticalAlignment="Center"/>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource FlyoutControlHoverBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="ThemedMenuSeparatorStyle" TargetType="Separator">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Separator">
+                        <Border Height="1" Background="{DynamicResource DividerBrush}" Margin="6,4"/>
+                    </ControlTemplate>
                 </Setter.Value>
             </Setter>
         </Style>

@@ -104,8 +104,9 @@ public partial class App : System.Windows.Application
         InitializeCoreServices(startBridge: true);
 
         _tray = new TrayIconService();
-        _tray.UpdateIcon(_theme!.Current.IsDark);
-        _theme.ThemeChanged += t => Dispatcher.BeginInvoke(() => _tray.UpdateIcon(t.IsDark));
+        _tray.UpdateIcon(_theme!.Current.IsDark, _sessions!.GetPrimarySession().EffectiveBrand);
+        _theme.ThemeChanged += t => Dispatcher.BeginInvoke(() => _tray.UpdateIcon(t.IsDark, _sessions.GetPrimarySession().EffectiveBrand));
+        _sessions.StateChanged += () => Dispatcher.BeginInvoke(() => _tray.UpdateIcon(_theme.Current.IsDark, _sessions.GetPrimarySession().EffectiveBrand));
 
         _island = new IslandWindow(_settings!, _theme, _anchor!, _sessions!);
         _flyout = new FlyoutWindow(_settings!, _theme, _anchor!, _sessions!, _launcher!, _chat!, _hooks!);
@@ -115,8 +116,10 @@ public partial class App : System.Windows.Application
         _island.IslandHoverTriggered += () => OpenFlyout(null, openedByHover: true);
         _island.IslandHoverExited += () => _flyout.NotifyTriggerHoverExited();
         _island.ContextMenuRequested += ToggleSettingsFlyout;
+        _island.QuickChatRequested += () => OpenFlyout(1, openedByHover: false);
 
         _flyout.OpenStateChanged += isOpen => _island.SetFlyoutOpenState(isOpen);
+        _flyout.RealignRequested += () => _island.RepositionImmediately();
 
         _tray.ToggleFlyoutRequested += ToggleFlyout;
         _tray.OpenChatRequested += () => OpenFlyout(1, openedByHover: false);
@@ -232,9 +235,11 @@ public partial class App : System.Windows.Application
         var payload = new HookEventPayload
         {
             Provider = GetArgValue(args, "--provider") ?? "claude",
+            Brand = GetArgValue(args, "--brand"),
+            Source = GetArgValue(args, "--source"),
             State = GetArgValue(args, "--state") ?? "ready",
             Headline = GetArgValue(args, "--headline"),
-            Message = GetArgValue(args, "--message") ?? "Waiting for your prompt...",
+            Message = GetArgValue(args, "--message") ?? "Aguardando prompt",
             Project = GetArgValue(args, "--project") ?? Path.GetFileName(Environment.CurrentDirectory),
             Cwd = GetArgValue(args, "--cwd") ?? Environment.CurrentDirectory,
             SessionId = GetArgValue(args, "--session")

@@ -74,12 +74,13 @@ public sealed class AgentSession
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public ProviderKind Provider { get; set; } = ProviderKind.Claude;
+    public BrandKind? Brand { get; set; }
     public string SourceName { get; set; } = "Claude Code";
     public string ProjectName { get; set; } = "Workspace";
     public string ProjectPath { get; set; } = string.Empty;
     public AgentState State { get; set; } = AgentState.Ready;
-    public string Headline { get; set; } = "Ready";
-    public string Detail { get; set; } = "Waiting for your prompt...";
+    public string Headline { get; set; } = "Pronto";
+    public string Detail { get; set; } = "Aguardando prompt";
     public string ActiveTool { get; set; } = string.Empty;
     public int? ProcessId { get; set; }
     [JsonIgnore]
@@ -97,6 +98,9 @@ public sealed class AgentSession
     public bool IsActiveWork => State is AgentState.Working or AgentState.Thinking or AgentState.RunningTool;
     public bool IsActionableAlert => State is AgentState.WaitingInput or AgentState.Error or AgentState.Done;
     public bool IsUrgentAlert => State is AgentState.WaitingInput or AgentState.Error;
+
+    [JsonIgnore]
+    public BrandKind EffectiveBrand => Brand ?? BrandCatalog.Resolve(Provider, SourceName, preferCliVariant: IsFromHook || IsFromBuiltInChat);
 
     public int Priority => State switch
     {
@@ -118,7 +122,7 @@ public sealed class AgentSession
         ProviderKind.ChatGpt => "ChatGPT",
         ProviderKind.Codex => "Codex",
         ProviderKind.Ide => SourceName,
-        _ => "Agent"
+        _ => "Agente"
     };
 
     public string ShortStateLabel => State switch
@@ -179,6 +183,7 @@ public sealed class DetectedTool
     public string Subtitle { get; set; } = string.Empty;
     public ToolCategory Category { get; set; }
     public ProviderKind Provider { get; set; } = ProviderKind.Ide;
+    public BrandKind? Brand { get; set; }
     public string ExecutablePath { get; set; } = string.Empty;
     public string? AppUserModelId { get; set; }
     public string? WebFallbackUrl { get; set; }
@@ -186,12 +191,16 @@ public sealed class DetectedTool
     public bool IsRunning { get; set; }
     [JsonIgnore]
     public nint RunningWindowHandle { get; set; }
+
+    [JsonIgnore]
+    public BrandKind EffectiveBrand => Brand ?? BrandCatalog.Resolve(Provider, string.IsNullOrWhiteSpace(Id) ? Name : Id, preferCliVariant: Category == ToolCategory.Cli);
 }
 
 public sealed class HookEventPayload
 {
     public string? SessionId { get; set; }
     public string? Provider { get; set; }
+    public string? Brand { get; set; }
     public string? Source { get; set; }
     public string? State { get; set; }
     public string? Headline { get; set; }
@@ -206,6 +215,7 @@ public sealed class HookEventPayload
 public sealed class HookStatusInfo
 {
     public ProviderKind Provider { get; set; }
+    public BrandKind Brand { get; set; } = BrandKind.ClaudeCode;
     public string DisplayName { get; set; } = string.Empty;
     public string ConfigPath { get; set; } = string.Empty;
     public bool IsToolDetected { get; set; }
@@ -224,6 +234,7 @@ public sealed class AppSettings
     public bool CoverWeatherWidget { get; set; } = true;
     public bool EnableSubtleSounds { get; set; } = true;
     public bool StartWithWindows { get; set; } = false;
+    public bool OnboardingDismissed { get; set; } = false;
     public int BridgePort { get; set; } = 47821;
     public double ManualOffsetX { get; set; } = 16;
     public double ManualOffsetY { get; set; } = 0;

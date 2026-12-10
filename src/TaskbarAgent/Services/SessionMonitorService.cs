@@ -257,10 +257,16 @@ public sealed class SessionMonitorService : IDisposable
 
         bool isAlert = state is AgentState.WaitingInput or AgentState.Error or AgentState.Done;
 
+        var resolvedBrand = BrandCatalog.TryParseHint(payload.Brand, preferCliVariant: true)
+            ?? BrandCatalog.TryParseHint(payload.Source, preferCliVariant: true)
+            ?? BrandCatalog.TryParseHint(payload.Provider, preferCliVariant: true)
+            ?? BrandCatalog.FromCliProvider(provider);
+
         var session = new AgentSession
         {
             Id = id,
             Provider = provider,
+            Brand = resolvedBrand,
             SourceName = string.IsNullOrWhiteSpace(payload.Source) ? DefaultSourceName(provider) : payload.Source!,
             ProjectName = string.IsNullOrWhiteSpace(projectName) ? DefaultSourceName(provider) : projectName,
             ProjectPath = validCwd ?? prior?.ProjectPath ?? string.Empty,
@@ -322,6 +328,7 @@ public sealed class SessionMonitorService : IDisposable
         {
             Id = id,
             Provider = provider,
+            Brand = BrandCatalog.FromCliProvider(provider),
             SourceName = DefaultSourceName(provider),
             ProjectName = string.IsNullOrWhiteSpace(projectName) ? DefaultSourceName(provider) : projectName,
             ProjectPath = projectPath,
@@ -384,6 +391,56 @@ public sealed class SessionMonitorService : IDisposable
         _userManuallySelectedProject = true;
         _settings.Update(s => s.ActiveProjectPath = folderPath);
         StateChanged?.Invoke();
+    }
+
+    public ProjectWorkspace? RemoveSavedProject(string folderPath)
+    {
+        ProjectWorkspace? removed = null;
+        _settings.Update(s =>
+        {
+            removed = s.SavedProjects.FirstOrDefault(p => string.Equals(p.Path, folderPath, StringComparison.OrdinalIgnoreCase));
+            if (removed is not null)
+                s.SavedProjects.Remove(removed);
+            if (string.Equals(s.ActiveProjectPath, folderPath, StringComparison.OrdinalIgnoreCase))
+                s.ActiveProjectPath = s.SavedProjects.FirstOrDefault()?.Path;
+        });
+        _ = Task.Run(RefreshNow);
+        return removed;
+    }
+
+    public void TriggerDemoPulse(ProviderKind provider, string projectName)
+    {
+        var brand = BrandCatalog.FromCliProvider(provider);
+        IngestHookEvent(new HookEventPayload
+        {
+            SessionId = "demo-onboarding-pulse",
+            Provider = provider.ToString().ToLowerInvariant(),
+            Brand = brand.ToString(),
+            Source = BrandCatalog.Get(brand).DisplayName,
+            State = "working",
+            Headline = "Teste ao vivo",
+            Message = string.IsNullOrWhiteSpace(projectName) ? "Ilha ativa na barra" : projectName,
+            Project = string.IsNullOrWhiteSpace(projectName) ? "Taskbar Agent" : projectName,
+            EventTimestampUtc = DateTimeOffset.UtcNow
+        });
+
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(2400).ConfigureAwait(false);
+            if (_disposed) return;
+            IngestHookEvent(new HookEventPayload
+            {
+                SessionId = "demo-onboarding-pulse",
+                Provider = provider.ToString().ToLowerInvariant(),
+                Brand = brand.ToString(),
+                Source = BrandCatalog.Get(brand).DisplayName,
+                State = "done",
+                Headline = "Concluído",
+                Message = "Teste na Ilha concluído",
+                Project = string.IsNullOrWhiteSpace(projectName) ? "Taskbar Agent" : projectName,
+                EventTimestampUtc = DateTimeOffset.UtcNow
+            });
+        });
     }
 
     public void RefreshNow()

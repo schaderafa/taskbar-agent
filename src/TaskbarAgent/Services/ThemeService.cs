@@ -19,10 +19,14 @@ public sealed record ShellThemeSnapshot(
     MediaColor IslandHoverBackground,
     MediaColor IslandBorder,
     MediaColor FlyoutBackground,
+    MediaColor FlyoutSurfaceSubtle,
     MediaColor FlyoutElevated,
     MediaColor FlyoutControl,
     MediaColor FlyoutControlHover,
+    MediaColor FlyoutControlPressed,
     MediaColor FlyoutBorder,
+    MediaColor DividerColor,
+    MediaColor FocusRingColor,
     MediaColor TextPrimary,
     MediaColor TextSecondary,
     MediaColor TextMuted,
@@ -92,17 +96,20 @@ public sealed class ThemeService : IDisposable
         if (accent.R == 0 && accent.G == 0 && accent.B == 0)
             accent = isDark ? MediaColor.FromRgb(0x60, 0xCD, 0xFF) : MediaColor.FromRgb(0x00, 0x67, 0xC0);
 
-        // Compute taskbar-native surface palette matching Windows 10 and Windows 11 precisely.
         MediaColor taskbarSurface;
         MediaColor islandIdle;
         MediaColor islandActive;
         MediaColor islandHover;
         MediaColor islandBorder;
         MediaColor flyoutBg;
+        MediaColor flyoutSubtle;
         MediaColor flyoutElevated;
         MediaColor flyoutCtrl;
         MediaColor flyoutCtrlHover;
+        MediaColor flyoutCtrlPressed;
         MediaColor flyoutBorder;
+        MediaColor dividerColor;
+        MediaColor focusRing;
         MediaColor textPrimary;
         MediaColor textSecondary;
         MediaColor textMuted;
@@ -113,25 +120,29 @@ public sealed class ThemeService : IDisposable
                 ? Blend(MediaColor.FromRgb(0x16, 0x16, 0x16), accent, 0.28)
                 : (isWin11 ? MediaColor.FromRgb(0x20, 0x20, 0x20) : MediaColor.FromRgb(0x12, 0x12, 0x12));
 
-            // Near-transparent hit-testable fill matching the taskbar seamlessly (like News/Weather)
             islandIdle = MediaColor.FromArgb(0x02, taskbarSurface.R, taskbarSurface.G, taskbarSurface.B);
             islandActive = isWin11
                 ? Blend(taskbarSurface, MediaColor.FromRgb(0xFF, 0xFF, 0xFF), 0.065)
                 : Blend(taskbarSurface, MediaColor.FromRgb(0xFF, 0xFF, 0xFF), 0.09);
             islandHover = isWin11
-                ? Blend(taskbarSurface, MediaColor.FromRgb(0xFF, 0xFF, 0xFF), 0.09)
-                : Blend(taskbarSurface, MediaColor.FromRgb(0xFF, 0xFF, 0xFF), 0.12);
-            islandBorder = MediaColor.FromArgb(0x26, 0xFF, 0xFF, 0xFF);
+                ? Blend(taskbarSurface, MediaColor.FromRgb(0xFF, 0xFF, 0xFF), 0.095)
+                : Blend(taskbarSurface, MediaColor.FromRgb(0xFF, 0xFF, 0xFF), 0.125);
+            islandBorder = MediaColor.FromArgb(0x2A, 0xFF, 0xFF, 0xFF);
 
             flyoutBg = isWin11 ? MediaColor.FromRgb(0x20, 0x20, 0x20) : MediaColor.FromRgb(0x1B, 0x1B, 0x1B);
-            flyoutElevated = isWin11 ? MediaColor.FromRgb(0x27, 0x27, 0x27) : MediaColor.FromRgb(0x23, 0x23, 0x23);
-            flyoutCtrl = isWin11 ? MediaColor.FromRgb(0x2E, 0x2E, 0x2E) : MediaColor.FromRgb(0x2A, 0x2A, 0x2A);
-            flyoutCtrlHover = isWin11 ? MediaColor.FromRgb(0x38, 0x38, 0x38) : MediaColor.FromRgb(0x35, 0x35, 0x35);
-            flyoutBorder = MediaColor.FromRgb(0x38, 0x38, 0x38);
+            flyoutSubtle = isWin11 ? MediaColor.FromRgb(0x19, 0x19, 0x19) : MediaColor.FromRgb(0x15, 0x15, 0x15);
+            flyoutElevated = isWin11 ? MediaColor.FromRgb(0x28, 0x28, 0x28) : MediaColor.FromRgb(0x23, 0x23, 0x23);
+            flyoutCtrl = isWin11 ? MediaColor.FromRgb(0x30, 0x30, 0x30) : MediaColor.FromRgb(0x2B, 0x2B, 0x2B);
+            flyoutCtrlHover = isWin11 ? MediaColor.FromRgb(0x3B, 0x3B, 0x3B) : MediaColor.FromRgb(0x36, 0x36, 0x36);
+            flyoutCtrlPressed = isWin11 ? MediaColor.FromRgb(0x26, 0x26, 0x26) : MediaColor.FromRgb(0x21, 0x21, 0x21);
+            flyoutBorder = MediaColor.FromRgb(0x3D, 0x3D, 0x3D);
+            dividerColor = MediaColor.FromRgb(0x30, 0x30, 0x30);
+            focusRing = EnsureReadableBrandText(accent, isDark: true);
 
-            textPrimary = MediaColor.FromRgb(0xF3, 0xF3, 0xF3);
-            textSecondary = MediaColor.FromRgb(0xB3, 0xB3, 0xB3);
-            textMuted = MediaColor.FromRgb(0x8A, 0x8A, 0x8A);
+            textPrimary = MediaColor.FromRgb(0xF5, 0xF5, 0xF5);
+            textSecondary = MediaColor.FromRgb(0xC2, 0xC2, 0xC2);
+            // #999999 guarantees >= 5.1:1 WCAG AA contrast on #202020 and >= 4.7:1 on #282828
+            textMuted = MediaColor.FromRgb(0x99, 0x99, 0x99);
         }
         else
         {
@@ -140,21 +151,27 @@ public sealed class ThemeService : IDisposable
                 : (isWin11 ? MediaColor.FromRgb(0xF3, 0xF3, 0xF3) : MediaColor.FromRgb(0xEE, 0xEE, 0xEE));
 
             islandIdle = MediaColor.FromArgb(0x02, taskbarSurface.R, taskbarSurface.G, taskbarSurface.B);
-            islandActive = MediaColor.FromArgb(0xEB, 0xFF, 0xFF, 0xFF);
-            islandHover = MediaColor.FromArgb(0xD8, 0xFF, 0xFF, 0xFF);
-            islandBorder = MediaColor.FromArgb(0x22, 0x00, 0x00, 0x00);
+            islandActive = MediaColor.FromArgb(0xF0, 0xFF, 0xFF, 0xFF);
+            islandHover = MediaColor.FromArgb(0xDF, 0xFF, 0xFF, 0xFF);
+            islandBorder = MediaColor.FromArgb(0x24, 0x00, 0x00, 0x00);
 
             flyoutBg = isWin11 ? MediaColor.FromRgb(0xF6, 0xF6, 0xF6) : MediaColor.FromRgb(0xF2, 0xF2, 0xF2);
+            flyoutSubtle = isWin11 ? MediaColor.FromRgb(0xEB, 0xEB, 0xEB) : MediaColor.FromRgb(0xE6, 0xE6, 0xE6);
             flyoutElevated = MediaColor.FromRgb(0xFF, 0xFF, 0xFF);
-            flyoutCtrl = MediaColor.FromRgb(0xF0, 0xF0, 0xF0);
-            flyoutCtrlHover = MediaColor.FromRgb(0xE6, 0xE6, 0xE6);
-            flyoutBorder = MediaColor.FromRgb(0xDC, 0xDC, 0xDC);
+            flyoutCtrl = MediaColor.FromRgb(0xEE, 0xEE, 0xEE);
+            flyoutCtrlHover = MediaColor.FromRgb(0xE3, 0xE3, 0xE3);
+            flyoutCtrlPressed = MediaColor.FromRgb(0xD8, 0xD8, 0xD8);
+            flyoutBorder = MediaColor.FromRgb(0xD4, 0xD4, 0xD4);
+            dividerColor = MediaColor.FromRgb(0xE2, 0xE2, 0xE2);
+            focusRing = EnsureReadableBrandText(accent, isDark: false);
 
             textPrimary = MediaColor.FromRgb(0x18, 0x18, 0x18);
-            textSecondary = MediaColor.FromRgb(0x52, 0x52, 0x52);
-            textMuted = MediaColor.FromRgb(0x6E, 0x6E, 0x6E);
+            textSecondary = MediaColor.FromRgb(0x47, 0x47, 0x47);
+            // #606060 guarantees >= 5.5:1 WCAG AA contrast on #F0F0F0 and >= 6.3:1 on #FFFFFF
+            textMuted = MediaColor.FromRgb(0x60, 0x60, 0x60);
         }
 
+        // Authentic Win10 sharp corners (0px) vs Win11 Fluent rounded corners (6px/10px)
         var islandRadius = isWin11 ? new CornerRadius(6) : new CornerRadius(0);
         var flyoutRadius = isWin11 ? new CornerRadius(10) : new CornerRadius(0);
         var controlRadius = isWin11 ? new CornerRadius(6) : new CornerRadius(0);
@@ -174,10 +191,14 @@ public sealed class ThemeService : IDisposable
             IslandHoverBackground: islandHover,
             IslandBorder: islandBorder,
             FlyoutBackground: flyoutBg,
+            FlyoutSurfaceSubtle: flyoutSubtle,
             FlyoutElevated: flyoutElevated,
             FlyoutControl: flyoutCtrl,
             FlyoutControlHover: flyoutCtrlHover,
+            FlyoutControlPressed: flyoutCtrlPressed,
             FlyoutBorder: flyoutBorder,
+            DividerColor: dividerColor,
+            FocusRingColor: focusRing,
             TextPrimary: textPrimary,
             TextSecondary: textSecondary,
             TextMuted: textMuted,
@@ -202,32 +223,45 @@ public sealed class ThemeService : IDisposable
             res["IslandBorderBrush"] = CreateFrozenBrush(theme.IslandBorder);
 
             res["FlyoutBgBrush"] = CreateFrozenBrush(theme.FlyoutBackground);
+            res["FlyoutSurfaceSubtleBrush"] = CreateFrozenBrush(theme.FlyoutSurfaceSubtle);
             res["FlyoutElevatedBrush"] = CreateFrozenBrush(theme.FlyoutElevated);
             res["FlyoutControlBrush"] = CreateFrozenBrush(theme.FlyoutControl);
             res["FlyoutControlHoverBrush"] = CreateFrozenBrush(theme.FlyoutControlHover);
+            res["FlyoutControlPressedBrush"] = CreateFrozenBrush(theme.FlyoutControlPressed);
             res["FlyoutBorderBrush"] = CreateFrozenBrush(theme.FlyoutBorder);
+            res["DividerBrush"] = CreateFrozenBrush(theme.DividerColor);
+            res["FocusRingBrush"] = CreateFrozenBrush(theme.FocusRingColor);
 
             res["TextPrimaryBrush"] = CreateFrozenBrush(theme.TextPrimary);
             res["TextSecondaryBrush"] = CreateFrozenBrush(theme.TextSecondary);
             res["TextMutedBrush"] = CreateFrozenBrush(theme.TextMuted);
 
             res["AccentBrush"] = CreateFrozenBrush(theme.AccentColor);
-            res["AccentTextBrush"] = CreateFrozenBrush(EnsureReadableAccentText(theme.AccentColor, theme.IsDark));
-            res["AccentForegroundBrush"] = CreateFrozenBrush(GetReadableOnAccent(theme.AccentColor));
-            res["AccentSubtleBrush"] = CreateFrozenBrush(MediaColor.FromArgb(theme.IsDark ? (byte)0x2A : (byte)0x1E, theme.AccentColor.R, theme.AccentColor.G, theme.AccentColor.B));
+            res["AccentTextBrush"] = CreateFrozenBrush(EnsureReadableBrandText(theme.AccentColor, theme.IsDark));
+            res["AccentForegroundBrush"] = CreateFrozenBrush(GetReadableForeground(theme.AccentColor));
+            res["AccentSubtleBrush"] = CreateFrozenBrush(MediaColor.FromArgb(theme.IsDark ? (byte)0x26 : (byte)0x1A, theme.AccentColor.R, theme.AccentColor.G, theme.AccentColor.B));
+
+            var successColor = theme.IsDark ? MediaColor.FromRgb(0x3B, 0xC9, 0x83) : MediaColor.FromRgb(0x0E, 0x7A, 0x45);
+            var warningColor = theme.IsDark ? MediaColor.FromRgb(0xF5, 0xB0, 0x41) : MediaColor.FromRgb(0xB4, 0x5D, 0x00);
+            var errorColor = theme.IsDark ? MediaColor.FromRgb(0xF2, 0x6B, 0x6B) : MediaColor.FromRgb(0xC4, 0x2B, 0x1C);
+
+            res["SuccessAccentBrush"] = CreateFrozenBrush(successColor);
+            res["SuccessSubtleBrush"] = CreateFrozenBrush(MediaColor.FromArgb(theme.IsDark ? (byte)0x24 : (byte)0x18, successColor.R, successColor.G, successColor.B));
+            res["WarningAccentBrush"] = CreateFrozenBrush(warningColor);
+            res["WarningSubtleBrush"] = CreateFrozenBrush(MediaColor.FromArgb(theme.IsDark ? (byte)0x24 : (byte)0x18, warningColor.R, warningColor.G, warningColor.B));
+            res["ErrorAccentBrush"] = CreateFrozenBrush(errorColor);
+            res["ErrorSubtleBrush"] = CreateFrozenBrush(MediaColor.FromArgb(theme.IsDark ? (byte)0x28 : (byte)0x18, errorColor.R, errorColor.G, errorColor.B));
 
             res["IslandCornerRadius"] = theme.IslandCornerRadius;
             res["FlyoutCornerRadius"] = theme.FlyoutCornerRadius;
             res["ControlCornerRadius"] = theme.ControlCornerRadius;
             res["UiFontFamily"] = theme.UiFont;
 
-            // Provider restrained accents
-            res["ClaudeAccentBrush"] = CreateFrozenBrush(MediaColor.FromRgb(0xD9, 0x77, 0x57));
-            res["AntigravityAccentBrush"] = CreateFrozenBrush(theme.IsDark ? MediaColor.FromRgb(0x9D, 0x7B, 0xFF) : MediaColor.FromRgb(0x6D, 0x28, 0xD9));
-            res["GeminiAccentBrush"] = CreateFrozenBrush(theme.IsDark ? MediaColor.FromRgb(0x66, 0x9D, 0xF6) : MediaColor.FromRgb(0x1A, 0x73, 0xE8));
-            res["OpenAiAccentBrush"] = CreateFrozenBrush(theme.IsDark ? MediaColor.FromRgb(0x2A, 0xB8, 0x8F) : MediaColor.FromRgb(0x0D, 0x8A, 0x6A));
+            res["ClaudeAccentBrush"] = CreateFrozenBrush(BrandCatalog.GetColor(BrandKind.ClaudeCode, theme.IsDark));
+            res["AntigravityAccentBrush"] = CreateFrozenBrush(BrandCatalog.GetColor(BrandKind.Antigravity, theme.IsDark));
+            res["GeminiAccentBrush"] = CreateFrozenBrush(BrandCatalog.GetColor(BrandKind.GeminiCli, theme.IsDark));
+            res["OpenAiAccentBrush"] = CreateFrozenBrush(BrandCatalog.GetColor(BrandKind.ChatGpt, theme.IsDark));
             res["IdeAccentBrush"] = CreateFrozenBrush(theme.AccentColor);
-            res["ErrorAccentBrush"] = CreateFrozenBrush(theme.IsDark ? MediaColor.FromRgb(0xF2, 0x6B, 0x6B) : MediaColor.FromRgb(0xC4, 0x2B, 0x1C));
         }
 
         if (app.Dispatcher.CheckAccess())
@@ -236,34 +270,59 @@ public sealed class ThemeService : IDisposable
             app.Dispatcher.Invoke(Apply);
     }
 
-    public static MediaColor GetProviderColor(ProviderKind provider, bool isDark) => provider switch
+    public static MediaColor GetProviderColor(ProviderKind provider, bool isDark)
+        => BrandCatalog.GetColor(BrandCatalog.FromCliProvider(provider), isDark);
+
+    public static MediaColor GetBrandColor(BrandKind brand, bool isDark)
+        => BrandCatalog.GetColor(brand, isDark);
+
+    public static MediaColor GetBrandSecondaryColor(BrandKind brand, bool isDark)
+        => BrandCatalog.GetSecondaryColor(brand, isDark);
+
+    public static MediaColor GetReadableForeground(MediaColor background)
     {
-        ProviderKind.Claude => MediaColor.FromRgb(0xD9, 0x77, 0x57),
-        ProviderKind.Antigravity => isDark ? MediaColor.FromRgb(0x9D, 0x7B, 0xFF) : MediaColor.FromRgb(0x6D, 0x28, 0xD9),
-        ProviderKind.Gemini => isDark ? MediaColor.FromRgb(0x66, 0x9D, 0xF6) : MediaColor.FromRgb(0x1A, 0x73, 0xE8),
-        ProviderKind.ChatGpt or ProviderKind.Codex => isDark ? MediaColor.FromRgb(0x2A, 0xB8, 0x8F) : MediaColor.FromRgb(0x0D, 0x8A, 0x6A),
-        ProviderKind.Ide => isDark ? MediaColor.FromRgb(0x60, 0xCD, 0xFF) : MediaColor.FromRgb(0x00, 0x67, 0xC0),
-        _ => isDark ? MediaColor.FromRgb(0x9E, 0x9E, 0x9E) : MediaColor.FromRgb(0x5A, 0x5A, 0x5A)
-    };
+        double lum = RelativeLuminance(background);
+        double whiteContrast = (1.0 + 0.05) / (lum + 0.05);
+        double darkContrast = (lum + 0.05) / (RelativeLuminance(MediaColor.FromRgb(0x14, 0x14, 0x14)) + 0.05);
+        return darkContrast >= whiteContrast
+            ? MediaColor.FromRgb(0x14, 0x14, 0x14)
+            : MediaColor.FromRgb(0xFF, 0xFF, 0xFF);
+    }
+
+    public static MediaColor EnsureReadableBrandText(MediaColor c, bool isDark)
+    {
+        double surfaceLum = isDark
+            ? RelativeLuminance(MediaColor.FromRgb(0x28, 0x28, 0x28))
+            : RelativeLuminance(MediaColor.FromRgb(0xFF, 0xFF, 0xFF));
+
+        var current = c;
+        for (int i = 0; i < 6; i++)
+        {
+            double lum = RelativeLuminance(current);
+            double ratio = (Math.Max(lum, surfaceLum) + 0.05) / (Math.Min(lum, surfaceLum) + 0.05);
+            if (ratio >= 4.5) return current;
+            current = isDark
+                ? Blend(current, MediaColor.FromRgb(0xFF, 0xFF, 0xFF), 0.16)
+                : Blend(current, MediaColor.FromRgb(0x00, 0x00, 0x00), 0.16);
+        }
+        return current;
+    }
+
+    private static double RelativeLuminance(MediaColor c)
+    {
+        static double Lin(byte channel)
+        {
+            double s = channel / 255.0;
+            return s <= 0.03928 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+        }
+        return 0.2126 * Lin(c.R) + 0.7152 * Lin(c.G) + 0.0722 * Lin(c.B);
+    }
 
     private static SolidColorBrush CreateFrozenBrush(MediaColor color)
     {
         var b = new SolidColorBrush(color);
         b.Freeze();
         return b;
-    }
-
-    private static MediaColor EnsureReadableAccentText(MediaColor c, bool isDark)
-    {
-        if (isDark)
-            return Blend(c, MediaColor.FromRgb(0xFF, 0xFF, 0xFF), 0.42);
-        return Blend(c, MediaColor.FromRgb(0x00, 0x00, 0x00), 0.18);
-    }
-
-    private static MediaColor GetReadableOnAccent(MediaColor c)
-    {
-        double lum = (0.299 * c.R + 0.587 * c.G + 0.114 * c.B) / 255.0;
-        return lum > 0.58 ? MediaColor.FromRgb(0x11, 0x11, 0x11) : MediaColor.FromRgb(0xFF, 0xFF, 0xFF);
     }
 
     private static MediaColor UnpackAbgr(uint abgr)

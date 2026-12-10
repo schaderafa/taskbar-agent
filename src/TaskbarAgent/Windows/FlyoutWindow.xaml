@@ -12,6 +12,7 @@
         UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Display"
         TextOptions.TextRenderingMode="ClearType"
+        AutomationProperties.Name="Painel Taskbar Agent"
         Width="396" Height="480">
     <Border x:Name="OuterShell"
             Margin="6"
@@ -20,7 +21,7 @@
             BorderBrush="{DynamicResource FlyoutBorderBrush}"
             BorderThickness="1">
         <Border.Effect>
-            <DropShadowEffect Color="#000000" BlurRadius="14" ShadowDepth="4" Direction="270" Opacity="0.26"/>
+            <DropShadowEffect Color="#000000" BlurRadius="10" ShadowDepth="2" Direction="270" Opacity="0.24"/>
         </Border.Effect>
         <Border.RenderTransform>
             <TranslateTransform x:Name="SlideTransform" Y="0" X="0"/>
@@ -30,11 +31,12 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
 
-            <!-- TOP BAR: Active Project + Add Folder + Settings Gear + Close -->
-            <Grid Grid.Row="0" Margin="14,12,10,8">
+            <!-- ROW 0: TOP BAR — Active Project Scope + Add Folder + Settings + Close -->
+            <Grid Grid.Row="0" Margin="12,10,10,7">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
@@ -45,46 +47,87 @@
                 <ComboBox x:Name="ProjectCombo"
                           Grid.Column="0"
                           Style="{StaticResource MinimalComboStyle}"
-                          DisplayMemberPath="DisplayName"
-                          ToolTip="Projeto ativo (● = aberto agora)"
-                          SelectionChanged="OnProjectSelectionChanged"/>
+                          AutomationProperties.Name="Pasta do projeto ativo"
+                          ToolTip="Projeto ativo (ponto verde = aberto agora)"
+                          SelectionChanged="OnProjectSelectionChanged">
+                    <ComboBox.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path Data="M 1,3.5 C 1,2.7 1.7,2 2.5,2 L 5.4,2 L 6.7,3.4 L 11.5,3.4 C 12.3,3.4 13,4.1 13,4.9 L 13,10.5 C 13,11.3 12.3,12 11.5,12 L 2.5,12 C 1.7,12 1,11.3 1,10.5 Z"
+                                      Stroke="{DynamicResource TextSecondaryBrush}"
+                                      StrokeThickness="1.2"
+                                      StrokeLineJoin="Round"
+                                      Fill="Transparent"
+                                      Width="14" Height="13"
+                                      Margin="0,0,7,0"
+                                      VerticalAlignment="Center"/>
+                                <Ellipse Width="6" Height="6"
+                                         Fill="{DynamicResource SuccessAccentBrush}"
+                                         VerticalAlignment="Center"
+                                         Margin="0,0,6,0">
+                                    <Ellipse.Style>
+                                        <Style TargetType="Ellipse">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsOpenNow}" Value="True">
+                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Ellipse.Style>
+                                </Ellipse>
+                                <TextBlock Text="{Binding Name}"
+                                           VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis"
+                                           MaxWidth="195"/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                </ComboBox>
 
                 <Button x:Name="AddProjectBtn"
                         Grid.Column="1"
-                        Style="{StaticResource FlatButtonStyle}"
+                        Style="{StaticResource HeaderIconButtonStyle}"
                         Margin="6,0,0,0"
-                        Padding="8,5"
-                        ToolTip="Adicionar pasta"
+                        AutomationProperties.Name="Adicionar pasta de projeto"
+                        ToolTip="Adicionar pasta de projeto"
                         Click="OnAddProjectClick">
-                    <Path Data="M 5,0 L 5,10 M 0,5 L 10,5"
+                    <Path Data="M 5.5,0.5 L 5.5,10.5 M 0.5,5.5 L 10.5,5.5"
                           Stroke="{DynamicResource TextPrimaryBrush}"
-                          StrokeThickness="1.5"
+                          StrokeThickness="1.45"
                           StrokeStartLineCap="Round"
                           StrokeEndLineCap="Round"/>
                 </Button>
 
                 <Button x:Name="SettingsToggleBtn"
                         Grid.Column="2"
-                        Style="{StaticResource GhostButtonStyle}"
-                        Margin="4,0,0,0"
-                        Padding="7,5"
-                        ToolTip="Configurações"
+                        Style="{StaticResource HeaderIconButtonStyle}"
+                        Margin="3,0,0,0"
+                        AutomationProperties.Name="Configurações e Hooks"
+                        ToolTip="Configurações e Hooks (Ctrl+,)"
                         Click="OnToggleSettingsClick">
-                    <Path Data="M 5,2.5 A 2.5,2.5 0 1 1 4.99,2.5 M 5,0 L 5,1.4 M 5,8.6 L 5,10 M 0,5 L 1.4,5 M 8.6,5 L 10,5 M 1.5,1.5 L 2.5,2.5 M 7.5,7.5 L 8.5,8.5 M 8.5,1.5 L 7.5,2.5 M 2.5,7.5 L 1.5,8.5"
-                          Stroke="{DynamicResource TextSecondaryBrush}"
-                          StrokeThickness="1.3"
-                          StrokeStartLineCap="Round"
-                          StrokeEndLineCap="Round"/>
+                    <Grid Width="16" Height="16">
+                        <Path Data="M 8,5.2 A 2.8,2.8 0 1 1 7.99,5.2 M 8,2.2 L 8,3.6 M 8,12.4 L 8,13.8 M 2.2,8 L 3.6,8 M 12.4,8 L 13.8,8 M 3.9,3.9 L 4.9,4.9 M 11.1,11.1 L 12.1,12.1 M 12.1,3.9 L 11.1,4.9 M 4.9,11.1 L 3.9,12.1"
+                              Stroke="{DynamicResource TextSecondaryBrush}"
+                              StrokeThickness="1.35"
+                              StrokeStartLineCap="Round"
+                              StrokeEndLineCap="Round"/>
+                        <Ellipse x:Name="SettingsHookDot"
+                                 Width="5.5" Height="5.5"
+                                 HorizontalAlignment="Right" VerticalAlignment="Top"
+                                 Fill="{DynamicResource AccentBrush}"
+                                 Visibility="Collapsed"/>
+                    </Grid>
                 </Button>
 
                 <Button x:Name="CloseBtn"
                         Grid.Column="3"
-                        Style="{StaticResource GhostButtonStyle}"
+                        Style="{StaticResource HeaderIconButtonStyle}"
                         Margin="2,0,0,0"
-                        Padding="7,5"
-                        ToolTip="Fechar"
+                        AutomationProperties.Name="Fechar painel"
+                        ToolTip="Fechar (Esc)"
                         Click="OnCloseClick">
-                    <Path Data="M 1,1 L 9,9 M 9,1 L 1,9"
+                    <Path Data="M 1.5,1.5 L 9.5,9.5 M 9.5,1.5 L 1.5,9.5"
                           Stroke="{DynamicResource TextSecondaryBrush}"
                           StrokeThickness="1.4"
                           StrokeStartLineCap="Round"
@@ -92,26 +135,182 @@
                 </Button>
             </Grid>
 
-            <!-- 3-TAB BAR: Ativos | Chat | Instalados -->
-            <Border Grid.Row="1"
-                    BorderBrush="{DynamicResource FlyoutBorderBrush}"
+            <!-- ROW 1A: SEGMENTED 3-TAB BAR (Avisos | Chat | Ferramentas) -->
+            <Border x:Name="MainNavBar"
+                    Grid.Row="1"
+                    BorderBrush="{DynamicResource DividerBrush}"
                     BorderThickness="0,0,0,1"
-                    Padding="14,0,14,9">
-                <UniformGrid Columns="3">
-                    <RadioButton x:Name="TabAgents" Style="{StaticResource NavTabStyle}" Content="Avisos" IsChecked="True" Checked="OnNavTabChecked"/>
-                    <RadioButton x:Name="TabChat" Style="{StaticResource NavTabStyle}" Content="Chat" Checked="OnNavTabChecked"/>
-                    <RadioButton x:Name="TabTools" Style="{StaticResource NavTabStyle}" Content="Apps" Checked="OnNavTabChecked"/>
-                </UniformGrid>
+                    Padding="12,0,12,8"
+                    Visibility="Visible">
+                <Border CornerRadius="{DynamicResource ControlCornerRadius}"
+                        Background="{DynamicResource FlyoutSurfaceSubtleBrush}"
+                        BorderBrush="{DynamicResource DividerBrush}"
+                        BorderThickness="1"
+                        Padding="2.5">
+                    <UniformGrid Columns="3">
+                        <RadioButton x:Name="TabAgents"
+                                     Style="{StaticResource NavTabStyle}"
+                                     IsChecked="True"
+                                     AutomationProperties.Name="Aba Avisos"
+                                     ToolTip="Avisos de aprovação, conclusão e agentes ativos (Ctrl+1)"
+                                     Checked="OnNavTabChecked">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="Avisos" VerticalAlignment="Center"/>
+                                <Border x:Name="ActiveCountBadge"
+                                        Margin="5,0,0,0"
+                                        Padding="5,0.5"
+                                        CornerRadius="7"
+                                        Background="{DynamicResource FlyoutControlBrush}"
+                                        Visibility="Collapsed">
+                                    <TextBlock x:Name="ActiveCountText"
+                                               Text="0"
+                                               FontSize="10"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                </Border>
+                            </StackPanel>
+                        </RadioButton>
+
+                        <RadioButton x:Name="TabChat"
+                                     Style="{StaticResource NavTabStyle}"
+                                     Content="Chat"
+                                     AutomationProperties.Name="Aba Chat"
+                                     ToolTip="Conversar com CLIs locais na pasta ativa (Ctrl+2)"
+                                     Checked="OnNavTabChecked"/>
+
+                        <RadioButton x:Name="TabTools"
+                                     Style="{StaticResource NavTabStyle}"
+                                     Content="Ferramentas"
+                                     AutomationProperties.Name="Aba Ferramentas"
+                                     ToolTip="CLIs, aplicativos, IDEs e projetos instalados (Ctrl+3)"
+                                     Checked="OnNavTabChecked"/>
+                    </UniformGrid>
+                </Border>
             </Border>
 
-            <!-- MAIN CONTENT AREA -->
-            <Grid Grid.Row="2">
-                <!-- TAB 1: ONLY CURRENTLY OPEN / ACTIVE AGENTS & IDEs -->
-                <ScrollViewer x:Name="AgentsView" Visibility="Visible" VerticalScrollBarVisibility="Auto" Padding="14,10,14,12">
+            <!-- ROW 1B: DEDICATED SETTINGS HEADER BAR (clear Back exit + Title + Realign) -->
+            <Border x:Name="SettingsHeaderBar"
+                    Grid.Row="1"
+                    BorderBrush="{DynamicResource DividerBrush}"
+                    BorderThickness="0,0,0,1"
+                    Padding="8,1,10,8"
+                    Visibility="Collapsed">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <Button x:Name="SettingsBackBtn"
+                            Grid.Column="0"
+                            Style="{StaticResource GhostButtonStyle}"
+                            Padding="8,4"
+                            AutomationProperties.Name="Voltar para as abas"
+                            ToolTip="Voltar (Esc)"
+                            Click="OnSettingsBackClick">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Path Data="M 6,1 L 1.5,5.5 L 6,10 M 2,5.5 L 11,5.5"
+                                  Stroke="{DynamicResource TextSecondaryBrush}"
+                                  StrokeThickness="1.35"
+                                  StrokeStartLineCap="Round"
+                                  StrokeEndLineCap="Round"
+                                  StrokeLineJoin="Round"
+                                  VerticalAlignment="Center"
+                                  Margin="0,0,6,0"/>
+                            <TextBlock Text="Voltar"
+                                       FontSize="12"
+                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                       VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+
+                    <TextBlock Grid.Column="1"
+                               Text="Configurações"
+                               FontFamily="{DynamicResource UiFontFamily}"
+                               FontSize="12.5"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextPrimaryBrush}"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"/>
+
+                    <Button x:Name="RealignBtn"
+                            Grid.Column="2"
+                            Style="{StaticResource GhostButtonStyle}"
+                            Content="Realinhar"
+                            FontSize="11.5"
+                            Foreground="{DynamicResource TextSecondaryBrush}"
+                            Padding="8,4"
+                            ToolTip="Reposicionar a Ilha na barra de tarefas agora"
+                            Click="OnRealignClick"/>
+                </Grid>
+            </Border>
+
+            <!-- ROW 2: NON-BLOCKING INLINE STATUS / UNDO TOAST BANNER -->
+            <Border x:Name="InlineToastBorder"
+                    Grid.Row="2"
+                    Margin="12,7,12,0"
+                    Padding="10,6"
+                    CornerRadius="{DynamicResource ControlCornerRadius}"
+                    Background="{DynamicResource FlyoutElevatedBrush}"
+                    BorderBrush="{DynamicResource FlyoutBorderBrush}"
+                    BorderThickness="1"
+                    Visibility="Collapsed">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <Ellipse x:Name="ToastStatusDot"
+                             Grid.Column="0"
+                             Width="7" Height="7"
+                             VerticalAlignment="Center"
+                             Margin="0,0,8,0"
+                             Fill="{DynamicResource SuccessAccentBrush}"/>
+
+                    <TextBlock x:Name="ToastMessageText"
+                               Grid.Column="1"
+                               FontFamily="{DynamicResource UiFontFamily}"
+                               FontSize="11.5"
+                               Foreground="{DynamicResource TextPrimaryBrush}"
+                               TextWrapping="Wrap"
+                               VerticalAlignment="Center"/>
+
+                    <Button x:Name="ToastActionBtn"
+                            Grid.Column="2"
+                            Style="{StaticResource FlatButtonStyle}"
+                            FontSize="11"
+                            Padding="8,3"
+                            Margin="8,0,0,0"
+                            Visibility="Collapsed"
+                            Click="OnToastActionClick"/>
+
+                    <Button x:Name="ToastDismissBtn"
+                            Grid.Column="3"
+                            Style="{StaticResource GhostButtonStyle}"
+                            Padding="5,3"
+                            Margin="4,0,0,0"
+                            AutomationProperties.Name="Fechar aviso"
+                            Click="OnToastDismissClick">
+                        <Path Data="M 1,1 L 7,7 M 7,1 L 1,7"
+                              Stroke="{DynamicResource TextMutedBrush}"
+                              StrokeThickness="1.25"
+                              StrokeStartLineCap="Round"/>
+                    </Button>
+                </Grid>
+            </Border>
+
+            <!-- ROW 3: MAIN CONTENT AREA -->
+            <Grid Grid.Row="3">
+                <!-- TAB 1: AVISOS E AGENTES ATIVOS -->
+                <ScrollViewer x:Name="AgentsView" Visibility="Visible" VerticalScrollBarVisibility="Auto" Padding="12,8,12,10">
                     <StackPanel x:Name="AgentsListPanel"/>
                 </ScrollViewer>
 
-                <!-- TAB 2: CHAT (ONLY INSTALLED PROVIDERS) -->
+                <!-- TAB 2: CHAT (ONLY INSTALLED PROVIDERS, STREAMING IN-PLACE, MULTI-TURN RESUME) -->
                 <Grid x:Name="ChatView" Visibility="Collapsed">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
@@ -120,8 +319,8 @@
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
 
-                    <!-- Dynamic installed provider selector + New / Open CLI -->
-                    <Grid Grid.Row="0" Margin="14,10,14,6">
+                    <!-- Installed provider selector + New + Terminal -->
+                    <Grid Grid.Row="0" Margin="12,8,12,5">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
@@ -133,24 +332,51 @@
                         <Button x:Name="NewThreadBtn"
                                 Grid.Column="1"
                                 Style="{StaticResource GhostButtonStyle}"
-                                Content="+ Novo"
-                                FontSize="11"
-                                Foreground="{DynamicResource TextSecondaryBrush}"
-                                Margin="0,0,4,0"
-                                Click="OnNewThreadClick"/>
+                                Margin="0,0,2,0"
+                                Padding="7,4"
+                                AutomationProperties.Name="Nova conversa"
+                                ToolTip="Nova conversa (Ctrl+N)"
+                                Click="OnNewThreadClick">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path Data="M 4.5,0.5 L 4.5,8.5 M 0.5,4.5 L 8.5,4.5"
+                                      Stroke="{DynamicResource TextSecondaryBrush}"
+                                      StrokeThickness="1.35"
+                                      StrokeStartLineCap="Round"
+                                      Margin="0,0,5,0"
+                                      VerticalAlignment="Center"/>
+                                <TextBlock Text="Novo"
+                                           FontSize="11.5"
+                                           Foreground="{DynamicResource TextSecondaryBrush}"
+                                           VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
 
                         <Button x:Name="OpenProviderBtn"
                                 Grid.Column="2"
                                 Style="{StaticResource GhostButtonStyle}"
-                                Content="CLI"
-                                FontSize="11"
-                                Foreground="{DynamicResource TextSecondaryBrush}"
-                                ToolTip="Abrir no terminal"
-                                Click="OnOpenActiveProviderClick"/>
+                                Padding="7,4"
+                                AutomationProperties.Name="Abrir CLI no terminal"
+                                ToolTip="Abrir este CLI interativo no terminal na pasta ativa"
+                                Click="OnOpenActiveProviderClick">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path Data="M 1,1.5 L 4.5,4.5 L 1,7.5 M 5.5,7.5 L 9.5,7.5"
+                                      Stroke="{DynamicResource TextSecondaryBrush}"
+                                      StrokeThickness="1.3"
+                                      StrokeStartLineCap="Round"
+                                      StrokeEndLineCap="Round"
+                                      StrokeLineJoin="Round"
+                                      Margin="0,0,5,0"
+                                      VerticalAlignment="Center"/>
+                                <TextBlock Text="Terminal"
+                                           FontSize="11.5"
+                                           Foreground="{DynamicResource TextSecondaryBrush}"
+                                           VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
                     </Grid>
 
-                    <!-- Thread switcher (auto-hidden when only 1 empty thread exists!) -->
-                    <Grid x:Name="ThreadBar" Grid.Row="1" Margin="14,0,14,6" Visibility="Collapsed">
+                    <!-- Thread switcher (auto-hidden when only 1 empty thread exists) -->
+                    <Grid x:Name="ThreadBar" Grid.Row="1" Margin="12,0,12,5" Visibility="Collapsed">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
@@ -160,16 +386,19 @@
                                   Grid.Column="0"
                                   Style="{StaticResource MinimalComboStyle}"
                                   DisplayMemberPath="Title"
+                                  AutomationProperties.Name="Selecionar conversa"
+                                  ToolTip="Histórico de conversas"
                                   SelectionChanged="OnThreadSelectionChanged"/>
 
                         <Button Grid.Column="1"
-                                Style="{StaticResource GhostButtonStyle}"
+                                Style="{StaticResource HeaderIconButtonStyle}"
                                 Margin="4,0,0,0"
-                                ToolTip="Apagar conversa"
+                                AutomationProperties.Name="Excluir conversa"
+                                ToolTip="Excluir conversa (com opção de desfazer)"
                                 Click="OnDeleteThreadClick">
                             <Path Data="M 2,3 L 10,3 M 4,3 L 4,1.5 L 8,1.5 L 8,3 M 3,3 L 3.5,10.5 L 8.5,10.5 L 9,3"
                                   Stroke="{DynamicResource TextSecondaryBrush}"
-                                  StrokeThickness="1.2"
+                                  StrokeThickness="1.25"
                                   StrokeLineJoin="Round"/>
                         </Button>
                     </Grid>
@@ -178,97 +407,123 @@
                     <ScrollViewer x:Name="ChatScroll"
                                   Grid.Row="2"
                                   VerticalScrollBarVisibility="Auto"
-                                  Padding="14,4,14,8">
+                                  Padding="12,3,12,6">
                         <StackPanel x:Name="ChatMessagesPanel"/>
                     </ScrollViewer>
 
                     <!-- Prompt composer -->
-                    <Border Grid.Row="3"
-                            BorderBrush="{DynamicResource FlyoutBorderBrush}"
+                    <Border x:Name="ChatComposerBorder"
+                            Grid.Row="3"
+                            Background="{DynamicResource FlyoutSurfaceSubtleBrush}"
+                            BorderBrush="{DynamicResource DividerBrush}"
                             BorderThickness="0,1,0,0"
-                            Padding="12,10">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
+                            Padding="12,8,12,7">
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
 
-                            <Border Grid.Column="0"
-                                    CornerRadius="{DynamicResource ControlCornerRadius}"
-                                    Background="{DynamicResource FlyoutElevatedBrush}"
-                                    BorderBrush="{DynamicResource FlyoutBorderBrush}"
-                                    BorderThickness="1"
-                                    Padding="8,5">
-                                <Grid>
-                                    <TextBlock x:Name="ChatPlaceholderText"
-                                               Text="Pergunte..."
-                                               IsHitTestVisible="False"
-                                               VerticalAlignment="Center"
-                                               Margin="2,0,0,0"
-                                               FontFamily="{DynamicResource UiFontFamily}"
-                                               FontSize="12"
-                                               Foreground="{DynamicResource TextMutedBrush}"/>
-                                    <TextBox x:Name="ChatInputBox"
-                                             Background="Transparent"
-                                             BorderThickness="0"
-                                             Foreground="{DynamicResource TextPrimaryBrush}"
-                                             CaretBrush="{DynamicResource TextPrimaryBrush}"
-                                             FontFamily="{DynamicResource UiFontFamily}"
-                                             FontSize="12.5"
-                                             AcceptsReturn="True"
-                                             TextWrapping="Wrap"
-                                             MaxHeight="84"
-                                             MinHeight="24"
-                                             VerticalScrollBarVisibility="Auto"
-                                             TextChanged="OnChatInputTextChanged"
-                                             PreviewKeyDown="OnChatInputKeyDown"/>
-                                </Grid>
-                            </Border>
+                                <Border x:Name="ChatInputBorder"
+                                        Grid.Column="0"
+                                        CornerRadius="{DynamicResource ControlCornerRadius}"
+                                        Background="{DynamicResource FlyoutElevatedBrush}"
+                                        BorderBrush="{DynamicResource FlyoutBorderBrush}"
+                                        BorderThickness="1"
+                                        Padding="8,5">
+                                    <Grid>
+                                        <TextBlock x:Name="ChatPlaceholderText"
+                                                   Text="Pergunte..."
+                                                   IsHitTestVisible="False"
+                                                   VerticalAlignment="Center"
+                                                   Margin="2,0,0,0"
+                                                   FontFamily="{DynamicResource UiFontFamily}"
+                                                   FontSize="12"
+                                                   Foreground="{DynamicResource TextMutedBrush}"/>
+                                        <TextBox x:Name="ChatInputBox"
+                                                 Background="Transparent"
+                                                 BorderThickness="0"
+                                                 Foreground="{DynamicResource TextPrimaryBrush}"
+                                                 CaretBrush="{DynamicResource TextPrimaryBrush}"
+                                                 FontFamily="{DynamicResource UiFontFamily}"
+                                                 FontSize="12.5"
+                                                 AcceptsReturn="True"
+                                                 TextWrapping="Wrap"
+                                                 MaxHeight="84"
+                                                 MinHeight="22"
+                                                 VerticalScrollBarVisibility="Auto"
+                                                 AutomationProperties.Name="Campo de mensagem para o CLI"
+                                                 GotKeyboardFocus="OnChatInputFocusChanged"
+                                                 LostKeyboardFocus="OnChatInputFocusChanged"
+                                                 TextChanged="OnChatInputTextChanged"
+                                                 PreviewKeyDown="OnChatInputKeyDown"/>
+                                    </Grid>
+                                </Border>
 
-                            <Button x:Name="SendChatBtn"
-                                    Grid.Column="1"
-                                    Style="{StaticResource AccentButtonStyle}"
-                                    Content="Enviar"
-                                    Margin="8,0,0,0"
-                                    Padding="14,0"
-                                    Height="34"
-                                    VerticalAlignment="Bottom"
-                                    Click="OnSendChatClick"/>
-                        </Grid>
+                                <Button x:Name="SendChatBtn"
+                                        Grid.Column="1"
+                                        Style="{StaticResource AccentButtonStyle}"
+                                        Content="Enviar"
+                                        Margin="8,0,0,0"
+                                        Padding="14,0"
+                                        Height="34"
+                                        VerticalAlignment="Bottom"
+                                        IsEnabled="False"
+                                        AutomationProperties.Name="Enviar mensagem"
+                                        Click="OnSendChatClick"/>
+                            </Grid>
+
+                            <DockPanel Margin="2,4,2,0">
+                                <TextBlock Text="Enter envia · Shift+Enter nova linha"
+                                           DockPanel.Dock="Left"
+                                           FontFamily="{DynamicResource UiFontFamily}"
+                                           FontSize="10.5"
+                                           Foreground="{DynamicResource TextMutedBrush}"/>
+                                <TextBlock x:Name="ComposerProjectHint"
+                                           DockPanel.Dock="Right"
+                                           HorizontalAlignment="Right"
+                                           FontFamily="{DynamicResource UiFontFamily}"
+                                           FontSize="10.5"
+                                           Foreground="{DynamicResource TextMutedBrush}"
+                                           TextTrimming="CharacterEllipsis"
+                                           MaxWidth="150"/>
+                            </DockPanel>
+                        </StackPanel>
                     </Border>
                 </Grid>
 
-                <!-- TAB 3: ONLY INSTALLED CLIs, APPS, IDEs & REAL PROJECTS -->
-                <ScrollViewer x:Name="ToolsView" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="14,10,14,12">
+                <!-- TAB 3: FERRAMENTAS (ONLY INSTALLED CLIs, APPS, IDEs & REAL PROJECTS) -->
+                <ScrollViewer x:Name="ToolsView" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="12,8,12,10">
                     <StackPanel>
                         <StackPanel x:Name="CliSection">
-                            <TextBlock Text="CLIs"
+                            <TextBlock Text="CLIs de IA"
                                        FontFamily="{DynamicResource UiFontFamily}"
                                        FontSize="11.5"
                                        FontWeight="SemiBold"
                                        Foreground="{DynamicResource TextSecondaryBrush}"
                                        Margin="0,0,0,6"/>
-                            <WrapPanel x:Name="CliLaunchersPanel" Margin="0,0,0,12"/>
+                            <WrapPanel x:Name="CliLaunchersPanel" Margin="0,0,0,10"/>
                         </StackPanel>
 
                         <StackPanel x:Name="AppSection">
-                            <TextBlock Text="Apps"
+                            <TextBlock Text="Aplicativos"
                                        FontFamily="{DynamicResource UiFontFamily}"
                                        FontSize="11.5"
                                        FontWeight="SemiBold"
                                        Foreground="{DynamicResource TextSecondaryBrush}"
                                        Margin="0,0,0,6"/>
-                            <WrapPanel x:Name="AppLaunchersPanel" Margin="0,0,0,12"/>
+                            <WrapPanel x:Name="AppLaunchersPanel" Margin="0,0,0,10"/>
                         </StackPanel>
 
                         <StackPanel x:Name="IdeSection">
-                            <TextBlock Text="IDEs"
+                            <TextBlock Text="IDEs e Editores"
                                        FontFamily="{DynamicResource UiFontFamily}"
                                        FontSize="11.5"
                                        FontWeight="SemiBold"
                                        Foreground="{DynamicResource TextSecondaryBrush}"
                                        Margin="0,0,0,6"/>
-                            <WrapPanel x:Name="IdeLaunchersPanel" Margin="0,0,0,12"/>
+                            <WrapPanel x:Name="IdeLaunchersPanel" Margin="0,0,0,10"/>
                         </StackPanel>
 
                         <DockPanel Margin="0,2,0,6">
@@ -283,49 +538,64 @@
                                     HorizontalAlignment="Right"
                                     Style="{StaticResource GhostButtonStyle}"
                                     Content="+ Pasta"
-                                    FontSize="11"
+                                    FontSize="11.5"
+                                    Padding="8,3"
+                                    ToolTip="Adicionar e fixar uma nova pasta de projeto"
                                     Click="OnAddProjectClick"/>
                         </DockPanel>
                         <StackPanel x:Name="ProjectsListPanel"/>
                     </StackPanel>
                 </ScrollViewer>
 
-                <!-- COMPACT SETTINGS VIEW -->
-                <ScrollViewer x:Name="SettingsView" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="14,12,14,14">
+                <!-- SETTINGS VIEW (Structured sections + Win10/11 style + full-row switches + hooks + shortcuts) -->
+                <ScrollViewer x:Name="SettingsView" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="12,9,12,12">
                     <StackPanel>
-                        <Grid Margin="0,0,0,8">
+                        <TextBlock Text="Aparência e posição"
+                                   FontFamily="{DynamicResource UiFontFamily}"
+                                   FontSize="11.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   Margin="2,0,0,5"/>
+
+                        <Grid Margin="2,0,2,6">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="154"/>
+                                <ColumnDefinition Width="162"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock Text="Tema" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                            <ComboBox x:Name="ThemeCombo" Grid.Column="1" Style="{StaticResource MinimalComboStyle}" SelectionChanged="OnSettingComboChanged">
-                                <ComboBoxItem Content="Automático" Tag="Auto"/>
+                            <TextBlock Text="Tema" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                            <ComboBox x:Name="ThemeCombo" Grid.Column="1" Style="{StaticResource MinimalComboStyle}"
+                                      AutomationProperties.Name="Tema da interface"
+                                      SelectionChanged="OnSettingComboChanged">
+                                <ComboBoxItem Content="Automático (Windows)" Tag="Auto"/>
                                 <ComboBoxItem Content="Escuro" Tag="Dark"/>
                                 <ComboBoxItem Content="Claro" Tag="Light"/>
                             </ComboBox>
                         </Grid>
 
-                        <Grid Margin="0,0,0,8">
+                        <Grid Margin="2,0,2,6">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="154"/>
+                                <ColumnDefinition Width="162"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock Text="Estilo visual" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                            <ComboBox x:Name="ShellStyleCombo" Grid.Column="1" Style="{StaticResource MinimalComboStyle}" SelectionChanged="OnSettingComboChanged">
+                            <TextBlock Text="Estilo visual" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                            <ComboBox x:Name="ShellStyleCombo" Grid.Column="1" Style="{StaticResource MinimalComboStyle}"
+                                      AutomationProperties.Name="Estilo visual Windows 10 ou Windows 11"
+                                      SelectionChanged="OnSettingComboChanged">
                                 <ComboBoxItem Content="Automático" Tag="Auto"/>
                                 <ComboBoxItem Content="Windows 10" Tag="Windows10"/>
                                 <ComboBoxItem Content="Windows 11" Tag="Windows11"/>
                             </ComboBox>
                         </Grid>
 
-                        <Grid Margin="0,0,0,10">
+                        <Grid Margin="2,0,2,8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="154"/>
+                                <ColumnDefinition Width="162"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock Text="Posição na barra" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                            <ComboBox x:Name="PositionCombo" Grid.Column="1" Style="{StaticResource MinimalComboStyle}" SelectionChanged="OnSettingComboChanged">
+                            <TextBlock Text="Posição na barra" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                            <ComboBox x:Name="PositionCombo" Grid.Column="1" Style="{StaticResource MinimalComboStyle}"
+                                      AutomationProperties.Name="Posição da Ilha na barra de tarefas"
+                                      SelectionChanged="OnSettingComboChanged">
                                 <ComboBoxItem Content="Automática" Tag="AutoWeatherSlot"/>
                                 <ComboBoxItem Content="Perto do relógio" Tag="NearTray"/>
                                 <ComboBoxItem Content="Início da barra" Tag="StartEdge"/>
@@ -334,41 +604,120 @@
                             </ComboBox>
                         </Grid>
 
-                        <DockPanel Margin="0,2,0,8">
-                            <TextBlock Text="Abrir ao passar o mouse" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                            <CheckBox x:Name="HoverOpenCheck" DockPanel.Dock="Right" HorizontalAlignment="Right" Style="{StaticResource SwitchCheckBoxStyle}" Click="OnToggleSettingChanged"/>
-                        </DockPanel>
+                        <Border Height="1" Background="{DynamicResource DividerBrush}" Margin="0,0,0,8"/>
 
-                        <DockPanel Margin="0,0,0,8">
-                            <TextBlock Text="Cobrir Clima / Notícias (Win10)" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                            <CheckBox x:Name="CoverWeatherCheck" DockPanel.Dock="Right" HorizontalAlignment="Right" Style="{StaticResource SwitchCheckBoxStyle}" Click="OnToggleSettingChanged"/>
-                        </DockPanel>
+                        <TextBlock Text="Comportamento"
+                                   FontFamily="{DynamicResource UiFontFamily}"
+                                   FontSize="11.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   Margin="2,0,0,2"/>
 
-                        <DockPanel Margin="0,0,0,8">
-                            <TextBlock Text="Sons sutis (aprovação / concluído)" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                            <CheckBox x:Name="SubtleSoundsCheck" DockPanel.Dock="Right" HorizontalAlignment="Right" Style="{StaticResource SwitchCheckBoxStyle}" Click="OnToggleSettingChanged"/>
-                        </DockPanel>
+                        <CheckBox x:Name="HoverOpenCheck"
+                                  Style="{StaticResource SwitchRowCheckBoxStyle}"
+                                  Margin="-6,0,-6,1"
+                                  AutomationProperties.Name="Abrir painel ao passar o mouse"
+                                  Click="OnToggleSettingChanged">
+                            <StackPanel>
+                                <TextBlock Text="Abrir ao passar o mouse" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                                <TextBlock Text="Mostra prévia ao repousar o cursor na Ilha" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,1,0,0"/>
+                            </StackPanel>
+                        </CheckBox>
 
-                        <DockPanel Margin="0,0,0,8">
-                            <TextBlock Text="Ocultar em tela cheia" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                            <CheckBox x:Name="FullscreenCheck" DockPanel.Dock="Right" HorizontalAlignment="Right" Style="{StaticResource SwitchCheckBoxStyle}" Click="OnToggleSettingChanged"/>
-                        </DockPanel>
+                        <CheckBox x:Name="CoverWeatherCheck"
+                                  Style="{StaticResource SwitchRowCheckBoxStyle}"
+                                  Margin="-6,0,-6,1"
+                                  AutomationProperties.Name="Cobrir Clima e Notícias no Windows 10"
+                                  Click="OnToggleSettingChanged">
+                            <StackPanel>
+                                <TextBlock Text="Cobrir Clima / Notícias (Win10)" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                                <TextBlock Text="Ocupa o espaço do widget nativo junto ao relógio" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,1,0,0"/>
+                            </StackPanel>
+                        </CheckBox>
 
-                        <DockPanel Margin="0,0,0,12">
-                            <TextBlock Text="Iniciar com o Windows" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                            <CheckBox x:Name="StartupCheck" DockPanel.Dock="Right" HorizontalAlignment="Right" Style="{StaticResource SwitchCheckBoxStyle}" Click="OnToggleSettingChanged"/>
-                        </DockPanel>
+                        <CheckBox x:Name="SubtleSoundsCheck"
+                                  Style="{StaticResource SwitchRowCheckBoxStyle}"
+                                  Margin="-6,0,-6,1"
+                                  AutomationProperties.Name="Sons sutis de aprovação e conclusão"
+                                  Click="OnToggleSettingChanged">
+                            <StackPanel>
+                                <TextBlock Text="Sons sutis (aprovação / concluído)" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                                <TextBlock Text="Toque leve ao concluir ou aguardar aprovação" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,1,0,0"/>
+                            </StackPanel>
+                        </CheckBox>
+
+                        <CheckBox x:Name="FullscreenCheck"
+                                  Style="{StaticResource SwitchRowCheckBoxStyle}"
+                                  Margin="-6,0,-6,1"
+                                  AutomationProperties.Name="Ocultar Ilha em tela cheia"
+                                  Click="OnToggleSettingChanged">
+                            <StackPanel>
+                                <TextBlock Text="Ocultar em tela cheia" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                                <TextBlock Text="Esconde a Ilha em vídeos, jogos e apresentações" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,1,0,0"/>
+                            </StackPanel>
+                        </CheckBox>
+
+                        <CheckBox x:Name="StartupCheck"
+                                  Style="{StaticResource SwitchRowCheckBoxStyle}"
+                                  Margin="-6,0,-6,7"
+                                  AutomationProperties.Name="Iniciar com o Windows"
+                                  Click="OnToggleSettingChanged">
+                            <StackPanel>
+                                <TextBlock Text="Iniciar com o Windows" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                                <TextBlock Text="Abre automaticamente ao entrar na sua conta" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,1,0,0"/>
+                            </StackPanel>
+                        </CheckBox>
 
                         <StackPanel x:Name="HooksSection">
-                            <Border Height="1" Background="{DynamicResource FlyoutBorderBrush}" Margin="0,0,0,10"/>
-                            <TextBlock Text="Hooks"
+                            <Border Height="1" Background="{DynamicResource DividerBrush}" Margin="0,0,0,8"/>
+                            <TextBlock Text="Hooks em tempo real"
                                        FontFamily="{DynamicResource UiFontFamily}"
                                        FontSize="12"
                                        FontWeight="SemiBold"
                                        Foreground="{DynamicResource TextPrimaryBrush}"
-                                       Margin="0,0,0,8"/>
+                                       Margin="2,0,0,2"/>
+                            <TextBlock Text="Exibe status e alertas dos CLIs na barra (backup .taskbaragent.bak salvo antes de editar)."
+                                       FontFamily="{DynamicResource UiFontFamily}"
+                                       FontSize="11"
+                                       LineHeight="15"
+                                       Foreground="{DynamicResource TextMutedBrush}"
+                                       TextWrapping="Wrap"
+                                       Margin="2,0,2,7"/>
                             <StackPanel x:Name="HooksListPanel"/>
                         </StackPanel>
+
+                        <!-- Compact Keyboard & Gesture Guide -->
+                        <Border Height="1" Background="{DynamicResource DividerBrush}" Margin="0,8,0,8"/>
+                        <TextBlock Text="Atalhos e gestos"
+                                   FontFamily="{DynamicResource UiFontFamily}"
+                                   FontSize="11.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   Margin="2,0,0,5"/>
+                        <Border CornerRadius="{DynamicResource ControlCornerRadius}"
+                                Background="{DynamicResource FlyoutSurfaceSubtleBrush}"
+                                BorderBrush="{DynamicResource DividerBrush}"
+                                BorderThickness="1"
+                                Padding="10,7">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,4">
+                                    <TextBlock Text="Alternar abas" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" DockPanel.Dock="Left"/>
+                                    <TextBlock Text="Ctrl+1 / 2 / 3" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" HorizontalAlignment="Right"/>
+                                </DockPanel>
+                                <DockPanel Margin="0,0,0,4">
+                                    <TextBlock Text="Nova conversa / Configurações" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" DockPanel.Dock="Left"/>
+                                    <TextBlock Text="Ctrl+N  ·  Ctrl+," FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" HorizontalAlignment="Right"/>
+                                </DockPanel>
+                                <DockPanel Margin="0,0,0,4">
+                                    <TextBlock Text="Alternar agente / Dispensar" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" DockPanel.Dock="Left"/>
+                                    <TextBlock Text="Roda do mouse  ·  Botão do meio" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" HorizontalAlignment="Right"/>
+                                </DockPanel>
+                                <DockPanel>
+                                    <TextBlock Text="Mover Ilha / Menu rápido" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" DockPanel.Dock="Left"/>
+                                    <TextBlock Text="Alt+Arrastar  ·  Botão direito" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" HorizontalAlignment="Right"/>
+                                </DockPanel>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                 </ScrollViewer>
             </Grid>

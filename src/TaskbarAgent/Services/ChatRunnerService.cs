@@ -54,9 +54,27 @@ public sealed class ChatRunnerService
         return thread;
     }
 
-    public void DeleteThread(string threadId)
+    public ChatThread? DeleteThread(string threadId)
     {
-        lock (_lock) _threads.RemoveAll(t => t.Id == threadId);
+        ChatThread? removed;
+        lock (_lock)
+        {
+            removed = _threads.FirstOrDefault(t => t.Id == threadId);
+            if (removed is not null)
+                _threads.Remove(removed);
+        }
+        Save();
+        ThreadsChanged?.Invoke();
+        return removed;
+    }
+
+    public void RestoreThread(ChatThread thread)
+    {
+        lock (_lock)
+        {
+            if (!_threads.Any(t => t.Id == thread.Id))
+                _threads.Insert(0, thread);
+        }
         Save();
         ThreadsChanged?.Invoke();
     }
@@ -111,18 +129,20 @@ public sealed class ChatRunnerService
             var cliPath = ResolveExecutableForChat(thread.Provider);
             if (cliPath is null)
             {
+                var provName = BrandCatalog.Get(BrandCatalog.FromCliProvider(thread.Provider)).DisplayName;
                 if (thread.Provider == ProviderKind.ChatGpt)
                 {
-                    assistantMsg.Content = "ChatGPT não possui CLI local aqui. Clique em 'Abrir App' acima ou troque para Claude / Gemini.";
+                    assistantMsg.Content = "O ChatGPT não possui CLI local nesta máquina. Abra o app em Ferramentas ou troque para outro CLI instalado.";
+                    assistantMsg.IsError = true;
                     assistantMsg.IsStreaming = false;
                     _sessions.UpsertChatSession(thread.Id, thread.Provider, thread.ProjectName, cwd, AgentState.Ready, "Pronto", thread.ProjectName);
                 }
                 else
                 {
-                    assistantMsg.Content = $"{thread.Provider} CLI não encontrado no PATH. Troque para um CLI instalado (Claude ou Gemini).";
+                    assistantMsg.Content = $"{provName} não foi encontrado no PATH. Verifique a instalação ou selecione outro CLI disponível acima.";
                     assistantMsg.IsError = true;
                     assistantMsg.IsStreaming = false;
-                    _sessions.UpsertChatSession(thread.Id, thread.Provider, thread.ProjectName, cwd, AgentState.Error, "CLI ausente", thread.Provider.ToString());
+                    _sessions.UpsertChatSession(thread.Id, thread.Provider, thread.ProjectName, cwd, AgentState.Error, "CLI ausente", provName);
                 }
                 Save();
                 ThreadsChanged?.Invoke();

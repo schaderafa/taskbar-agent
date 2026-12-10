@@ -26,23 +26,32 @@ public sealed class ToolLauncherService
         var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
 
         // 1. AI CLIs — STRICTLY installed only
-        AddIfFound(tools, "cli-claude", "Claude Code", ToolCategory.Cli, ProviderKind.Claude,
+        AddIfFound(tools, "cli-claude", "Claude Code", ToolCategory.Cli, ProviderKind.Claude, BrandKind.ClaudeCode,
             ResolveCommand("claude",
                 Path.Combine(userProfile, ".local", "bin", "claude.exe"),
                 Path.Combine(appData, "npm", "claude.cmd")));
 
-        AddIfFound(tools, "cli-gemini", "Gemini CLI", ToolCategory.Cli, ProviderKind.Gemini,
+        AddIfFound(tools, "cli-gemini", "Gemini CLI", ToolCategory.Cli, ProviderKind.Gemini, BrandKind.GeminiCli,
             ResolveCommand("gemini",
                 Path.Combine(appData, "npm", "gemini.cmd"),
                 Path.Combine(appData, "npm", "gemini.ps1")));
 
-        AddIfFound(tools, "cli-codex", "Codex CLI", ToolCategory.Cli, ProviderKind.Codex,
+        AddIfFound(tools, "cli-codex", "Codex CLI", ToolCategory.Cli, ProviderKind.Codex, BrandKind.Codex,
             ResolveCommand("codex",
                 Path.Combine(appData, "npm", "codex.cmd"),
                 Path.Combine(userProfile, ".local", "bin", "codex.exe")));
 
-        AddIfFound(tools, "cli-chatgpt", "ChatGPT CLI", ToolCategory.Cli, ProviderKind.ChatGpt,
+        AddIfFound(tools, "cli-chatgpt", "ChatGPT CLI", ToolCategory.Cli, ProviderKind.ChatGpt, BrandKind.ChatGpt,
             ResolveCommand("chatgpt"));
+
+        AddIfFound(tools, "cli-opencode", "OpenCode", ToolCategory.Cli, ProviderKind.Ide, BrandKind.OpenCode,
+            ResolveCommand("opencode",
+                Path.Combine(userProfile, ".local", "bin", "opencode.exe"),
+                Path.Combine(appData, "npm", "opencode.cmd")));
+
+        AddIfFound(tools, "cli-copilot", "Copilot CLI", ToolCategory.Cli, ProviderKind.Ide, BrandKind.Copilot,
+            ResolveCommand("copilot",
+                Path.Combine(appData, "npm", "copilot.cmd")));
 
         // 2. AI Desktop Apps — STRICTLY installed only (MSIX or real .exe, zero fake web entries)
         var claudeAppId = FindMsixAppId("Claude");
@@ -57,6 +66,7 @@ public sealed class ToolLauncherService
                 Name = "Claude",
                 Category = ToolCategory.App,
                 Provider = ProviderKind.Claude,
+                Brand = BrandKind.Claude,
                 ExecutablePath = claudeExe ?? string.Empty,
                 AppUserModelId = claudeAppId,
                 IsInstalled = true
@@ -75,6 +85,7 @@ public sealed class ToolLauncherService
                 Name = "ChatGPT",
                 Category = ToolCategory.App,
                 Provider = ProviderKind.ChatGpt,
+                Brand = BrandKind.ChatGpt,
                 ExecutablePath = chatGptExe ?? string.Empty,
                 AppUserModelId = chatGptAppId,
                 IsInstalled = true
@@ -82,38 +93,38 @@ public sealed class ToolLauncherService
         }
 
         // 3. IDEs — STRICTLY installed only (PATH + standard dirs + sibling tool dirs + registry)
-        AddIfFound(tools, "ide-antigravity", "Antigravity", ToolCategory.Ide, ProviderKind.Antigravity,
+        AddIfFound(tools, "ide-antigravity", "Antigravity", ToolCategory.Ide, ProviderKind.Antigravity, BrandKind.Antigravity,
             ResolveCommand("antigravity",
                 Path.Combine(localAppData, "Programs", "Antigravity", "Antigravity.exe"),
                 Path.Combine(localAppData, "Programs", "antigravity", "Antigravity.exe")));
 
-        AddIfFound(tools, "ide-vscode", "VS Code", ToolCategory.Ide, ProviderKind.Ide,
+        AddIfFound(tools, "ide-vscode", "VS Code", ToolCategory.Ide, ProviderKind.Ide, BrandKind.VsCode,
             ResolveCommand("code",
                 Path.Combine(localAppData, "Programs", "Microsoft VS Code", "Code.exe"),
                 Path.Combine(programFiles, "Microsoft VS Code", "Code.exe")));
 
-        AddIfFound(tools, "ide-cursor", "Cursor", ToolCategory.Ide, ProviderKind.Ide,
+        AddIfFound(tools, "ide-cursor", "Cursor", ToolCategory.Ide, ProviderKind.Ide, BrandKind.Cursor,
             ResolveCommand("cursor",
                 Path.Combine(localAppData, "Programs", "cursor", "Cursor.exe")));
 
-        AddIfFound(tools, "ide-windsurf", "Windsurf", ToolCategory.Ide, ProviderKind.Ide,
+        AddIfFound(tools, "ide-windsurf", "Windsurf", ToolCategory.Ide, ProviderKind.Ide, BrandKind.Windsurf,
             ResolveCommand("windsurf",
                 Path.Combine(localAppData, "Programs", "Windsurf", "Windsurf.exe")));
 
-        AddIfFound(tools, "ide-zed", "Zed", ToolCategory.Ide, ProviderKind.Ide,
+        AddIfFound(tools, "ide-zed", "Zed", ToolCategory.Ide, ProviderKind.Ide, BrandKind.Zed,
             ResolveCommand("zed",
                 Path.Combine(localAppData, "Programs", "Zed", "Zed.exe")));
 
-        AddIfFound(tools, "ide-vs", "Visual Studio", ToolCategory.Ide, ProviderKind.Ide, FindVisualStudioDevenv());
+        AddIfFound(tools, "ide-vs", "Visual Studio", ToolCategory.Ide, ProviderKind.Ide, BrandKind.VisualStudio, FindVisualStudioDevenv());
 
         AddJetBrainsIdes(tools, localAppData, programFiles);
 
-        AddIfFound(tools, "ide-godot", "Godot", ToolCategory.Ide, ProviderKind.Ide, FindGodotExecutable());
+        AddIfFound(tools, "ide-godot", "Godot", ToolCategory.Ide, ProviderKind.Ide, BrandKind.Godot, FindGodotExecutable());
 
-        AddIfFound(tools, "ide-sublime", "Sublime Text", ToolCategory.Ide, ProviderKind.Ide,
+        AddIfFound(tools, "ide-sublime", "Sublime Text", ToolCategory.Ide, ProviderKind.Ide, BrandKind.Sublime,
             ResolveCommand("subl", Path.Combine(programFiles, "Sublime Text", "sublime_text.exe")));
 
-        AddIfFound(tools, "ide-terminal", "Terminal", ToolCategory.Ide, ProviderKind.Ide,
+        AddIfFound(tools, "ide-terminal", "Terminal", ToolCategory.Ide, ProviderKind.Ide, BrandKind.Terminal,
             ResolveCommand("wt") ?? ResolveCommand("pwsh"));
 
         RefreshRunningStates(tools);
@@ -148,7 +159,11 @@ public sealed class ToolLauncherService
                 : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
             if (tool.Category == ToolCategory.Cli)
+            {
+                if (tool.Brand is BrandKind.OpenCode or BrandKind.Copilot)
+                    return LaunchCustomCli(tool.Brand == BrandKind.OpenCode ? "opencode" : "copilot", cwd);
                 return LaunchInteractiveCli(tool.Provider, cwd);
+            }
 
             if (tool.RunningWindowHandle != nint.Zero)
             {
@@ -205,6 +220,11 @@ public sealed class ToolLauncherService
             _ => string.Empty
         };
 
+        return LaunchCustomCli(cmd, workingDirectory);
+    }
+
+    public bool LaunchCustomCli(string cmd, string workingDirectory)
+    {
         if (string.IsNullOrWhiteSpace(cmd)) return false;
 
         var wt = ResolveCommand("wt");
@@ -264,7 +284,7 @@ public sealed class ToolLauncherService
         }
     }
 
-    private static void AddIfFound(List<DetectedTool> list, string id, string name, ToolCategory category, ProviderKind provider, string? path)
+    private static void AddIfFound(List<DetectedTool> list, string id, string name, ToolCategory category, ProviderKind provider, BrandKind brand, string? path)
     {
         if (string.IsNullOrWhiteSpace(path)) return;
         list.Add(new DetectedTool
@@ -273,6 +293,7 @@ public sealed class ToolLauncherService
             Name = name,
             Category = category,
             Provider = provider,
+            Brand = brand,
             ExecutablePath = path,
             IsInstalled = true
         });
@@ -309,12 +330,12 @@ public sealed class ToolLauncherService
 
     private static void AddJetBrainsIdes(List<DetectedTool> list, string localAppData, string programFiles)
     {
-        var candidates = new (string Id, string Name, string Exe)[]
+        var candidates = new (string Id, string Name, string Exe, BrandKind Brand)[]
         {
-            ("ide-rider", "Rider", "rider64.exe"),
-            ("ide-idea", "IntelliJ", "idea64.exe"),
-            ("ide-pycharm", "PyCharm", "pycharm64.exe"),
-            ("ide-webstorm", "WebStorm", "webstorm64.exe")
+            ("ide-rider", "Rider", "rider64.exe", BrandKind.Rider),
+            ("ide-idea", "IntelliJ", "idea64.exe", BrandKind.IntelliJ),
+            ("ide-pycharm", "PyCharm", "pycharm64.exe", BrandKind.PyCharm),
+            ("ide-webstorm", "WebStorm", "webstorm64.exe", BrandKind.WebStorm)
         };
 
         var roots = new[]
@@ -323,7 +344,7 @@ public sealed class ToolLauncherService
             Path.Combine(programFiles, "JetBrains")
         };
 
-        foreach (var (id, name, exe) in candidates)
+        foreach (var (id, name, exe, brand) in candidates)
         {
             foreach (var root in roots)
             {
@@ -336,7 +357,7 @@ public sealed class ToolLauncherService
                         .FirstOrDefault(File.Exists);
                     if (match is not null)
                     {
-                        AddIfFound(list, id, name, ToolCategory.Ide, ProviderKind.Ide, match);
+                        AddIfFound(list, id, name, ToolCategory.Ide, ProviderKind.Ide, brand, match);
                         break;
                     }
                 }

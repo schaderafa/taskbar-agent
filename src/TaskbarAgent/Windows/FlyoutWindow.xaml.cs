@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
@@ -12,15 +14,26 @@ using TaskbarAgent.Native;
 using TaskbarAgent.Services;
 using Forms = System.Windows.Forms;
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
+using MediaBrush = System.Windows.Media.Brush;
+using MediaBrushes = System.Windows.Media.Brushes;
 using MediaColor = System.Windows.Media.Color;
 using MediaFontFamily = System.Windows.Media.FontFamily;
 using MediaSize = System.Windows.Size;
 using Orientation = System.Windows.Controls.Orientation;
+using WpfButton = System.Windows.Controls.Button;
+using WpfClipboard = System.Windows.Clipboard;
+using WpfComboBox = System.Windows.Controls.ComboBox;
+using WpfHorizontalAlignment = System.Windows.HorizontalAlignment;
+using WpfPath = System.Windows.Shapes.Path;
+using WpfRadioButton = System.Windows.Controls.RadioButton;
+using WpfTextBox = System.Windows.Controls.TextBox;
 
 namespace TaskbarAgent.Windows;
 
 public partial class FlyoutWindow : Window
 {
+    private enum ToastKind { Success, Info, Error }
+
     private readonly SettingsService _settings;
     private readonly ThemeService _theme;
     private readonly TaskbarAnchorService _anchor;
@@ -30,8 +43,10 @@ public partial class FlyoutWindow : Window
     private readonly HookManagerService _hooks;
 
     private readonly DispatcherTimer _hoverCloseTimer;
+    private readonly DispatcherTimer _toastTimer;
 
     private ChatThread? _activeThread;
+    private ShellThemeSnapshot? _themeOverride;
     private TaskbarGeometry? _lastGeo;
     private Rect _lastIslandRectDip;
     private bool _suppressSelectionEvents;
@@ -39,12 +54,24 @@ public partial class FlyoutWindow : Window
     private bool _isOpen;
     private bool _openedByHover;
     private bool _settingsOpen;
+    private int _lastMainTabIndex;
     private nint _hwnd;
     private long _lastDeactivatedHideTickMs;
     private string _lastRenderedSessionsSig = string.Empty;
     private bool _toolsRefreshInFlight;
 
+    // In-place streaming tracking (eliminates full-tree rebuild flicker during streaming)
+    private string? _streamingMessageId;
+    private WpfTextBox? _streamingBodyBox;
+    private TextBlock? _streamingHeaderText;
+
+    // Inline toast action callback (e.g., Undo thread/project removal)
+    private Action? _toastAction;
+
+    private ShellThemeSnapshot ActiveTheme => _themeOverride ?? _theme.Current;
+
     public event Action<bool>? OpenStateChanged;
+    public event Action? RealignRequested;
     public Func<bool>? IsTriggerHovered { get; set; }
 
     public bool IsFlyoutOpen => _isOpen;
@@ -81,11 +108,14 @@ public partial class FlyoutWindow : Window
                 HideFlyout();
         };
 
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4.5) };
+        _toastTimer.Tick += (_, _) => HideToast();
+
         SourceInitialized += (_, _) =>
         {
             _hwnd = new WindowInteropHelper(this).Handle;
             Win32Native.ApplyToolWindowStyles(_hwnd, noActivate: false);
-            ApplyDwm(_theme.Current);
+            ApplyDwm(ActiveTheme);
         };
 
         Deactivated += (_, _) =>
@@ -114,19 +144,16 @@ public partial class FlyoutWindow : Window
             }
         };
 
-        PreviewKeyDown += (_, e) =>
-        {
-            if (e.Key == Key.Escape)
-            {
-                HandleEscapeKey();
-                e.Handled = true;
-            }
-        };
+        PreviewKeyDown += OnFlyoutPreviewKeyDown;
 
         _theme.ThemeChanged += t => Dispatcher.BeginInvoke(() =>
         {
             ApplyDwm(t);
-            if (_isOpen) UpdateAdaptiveSizeAndPosition();
+            if (_isOpen)
+            {
+                RefreshCurrentVisibleTab(force: true);
+                UpdateAdaptiveSizeAndPosition();
+            }
         });
         _sessions.StateChanged += () => Dispatcher.BeginInvoke(() =>
         {
@@ -143,13 +170,15 @@ public partial class FlyoutWindow : Window
 
     public void HandleEscapeKey()
     {
+        if (InlineToastBorder.Visibility == Visibility.Visible)
+        {
+            HideToast();
+            return;
+        }
+
         if (_settingsOpen)
         {
-            _settingsOpen = false;
-            _suppressSelectionEvents = true;
-            TabAgents.IsChecked = true;
-            _suppressSelectionEvents = false;
-            UpdateVisibleTab();
+            CloseSettingsToLastTab();
         }
         else
         {
@@ -277,9 +306,10 @@ public partial class FlyoutWindow : Window
             }
             else
             {
-                TabAgents.IsChecked = tabIndex == 0;
-                TabChat.IsChecked = tabIndex == 1;
-                TabTools.IsChecked = tabIndex == 2;
+                _lastMainTabIndex = Math.Clamp(tabIndex, 0, 2);
+                TabAgents.IsChecked = _lastMainTabIndex == 0;
+                TabChat.IsChecked = _lastMainTabIndex == 1;
+                TabTools.IsChecked = _lastMainTabIndex == 2;
             }
         }
         finally
@@ -290,8 +320,13 @@ public partial class FlyoutWindow : Window
         UpdateVisibleTab(refreshNow);
     }
 
-    public void PrepareForSnapshot(int tabIndex, ShellThemeSnapshot theme)
+    public void PrepareForSnapshot(
+        int tabIndex,
+        ShellThemeSnapshot theme,
+        ChatThread? previewThread = null,
+        string? toastText = null)
     {
+        _themeOverride = theme;
         _lastGeo = new TaskbarGeometry
         {
             Edge = TaskbarEdge.Bottom,
@@ -302,8 +337,21 @@ public partial class FlyoutWindow : Window
         _lastIslandRectDip = new Rect(1500, 1032, 220, 40);
 
         ApplyDwm(theme);
+        if (previewThread is not null)
+            _activeThread = previewThread;
+
         RefreshProjectPicker();
         SelectTab(tabIndex, refreshNow: true);
+
+        if (previewThread is not null && tabIndex == 1)
+        {
+            _activeThread = previewThread;
+            RenderChatMessages(forceFullRebuild: true);
+        }
+
+        if (!string.IsNullOrWhiteSpace(toastText))
+            ShowToast(toastText, ToastKind.Success, autoHide: false);
+
         UpdateAdaptiveSizeAndPosition(theme.IsWindows11);
 
         SlideTransform.BeginAnimation(TranslateTransform.XProperty, null);
@@ -320,10 +368,10 @@ public partial class FlyoutWindow : Window
     /// </summary>
     public void UpdateAdaptiveSizeAndPosition(bool? isWin11Override = null)
     {
-        bool isWin11 = isWin11Override ?? _theme.Current.IsWindows11;
+        bool isWin11 = isWin11Override ?? ActiveTheme.IsWindows11;
         double outerPad = isWin11 ? 12.0 : 0.0; // OuterShell Margin=6 on Win11, 0 on Win10
 
-        double targetWidth = ChatView.Visibility == Visibility.Visible ? 380 : 360;
+        double targetWidth = ChatView.Visibility == Visibility.Visible ? 388 : 368;
         if (isWin11) targetWidth += outerPad;
 
         double maxH = _lastGeo is not null
@@ -331,35 +379,37 @@ public partial class FlyoutWindow : Window
             : 480;
 
         double contentWidth = targetWidth - outerPad - 2;
-        double chromeHeight = 90; // Top bar (~44) + 3-tab bar (~40) + borders
+        double toastHeight = InlineToastBorder.Visibility == Visibility.Visible ? 42 : 0;
+        double chromeHeight = 96 + toastHeight; // Top bar (~47) + segmented nav (~45) + shell borders (2) + toast
 
         double bodyHeight;
         if (AgentsView.Visibility == Visibility.Visible)
         {
-            AgentsListPanel.Measure(new MediaSize(contentWidth - 28, double.PositiveInfinity));
-            bodyHeight = Math.Max(82, AgentsListPanel.DesiredSize.Height + 22);
+            AgentsListPanel.Measure(new MediaSize(contentWidth - 24, double.PositiveInfinity));
+            bodyHeight = Math.Max(84, AgentsListPanel.DesiredSize.Height + 22);
         }
         else if (ChatView.Visibility == Visibility.Visible)
         {
             bool hasMsgs = _activeThread is not null && _activeThread.Messages.Count > 0;
             if (!hasMsgs)
             {
-                bodyHeight = 198; // Compact welcoming composer (no 480px empty void!)
+                // Compact welcoming composer with starter chips (fits cleanly in 260..340px with zero scrollbar)
+                bodyHeight = 220;
             }
             else
             {
-                ChatMessagesPanel.Measure(new MediaSize(contentWidth - 28, double.PositiveInfinity));
+                ChatMessagesPanel.Measure(new MediaSize(contentWidth - 24, double.PositiveInfinity));
                 double msgsH = ChatMessagesPanel.DesiredSize.Height + 16;
-                // Provider bar (~38) + ThreadBar (~34) + Composer (~58)
-                bodyHeight = Math.Clamp(132 + msgsH, 270, maxH - chromeHeight - outerPad);
+                // Provider bar (~34) + ThreadBar (~36) + Composer (~74)
+                bodyHeight = Math.Clamp(144 + msgsH, 270, maxH - chromeHeight - outerPad);
             }
         }
         else if (ToolsView.Visibility == Visibility.Visible)
         {
             if (ToolsView.Content is UIElement toolsContent)
             {
-                toolsContent.Measure(new MediaSize(contentWidth - 28, double.PositiveInfinity));
-                bodyHeight = Math.Max(150, toolsContent.DesiredSize.Height + 24);
+                toolsContent.Measure(new MediaSize(contentWidth - 24, double.PositiveInfinity));
+                bodyHeight = Math.Max(150, toolsContent.DesiredSize.Height + 26);
             }
             else
             {
@@ -371,12 +421,12 @@ public partial class FlyoutWindow : Window
             // SettingsView
             if (SettingsView.Content is UIElement settingsContent)
             {
-                settingsContent.Measure(new MediaSize(contentWidth - 28, double.PositiveInfinity));
-                bodyHeight = Math.Max(220, settingsContent.DesiredSize.Height + 26);
+                settingsContent.Measure(new MediaSize(contentWidth - 24, double.PositiveInfinity));
+                bodyHeight = Math.Max(240, settingsContent.DesiredSize.Height + 24);
             }
             else
             {
-                bodyHeight = 320;
+                bodyHeight = 360;
             }
         }
 
@@ -392,6 +442,50 @@ public partial class FlyoutWindow : Window
             Top = bounds.Top;
             Width = bounds.Width;
             Height = bounds.Height;
+        }
+    }
+
+    private void OnFlyoutPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        var mods = Keyboard.Modifiers;
+
+        if (e.Key == Key.Escape)
+        {
+            HandleEscapeKey();
+            e.Handled = true;
+            return;
+        }
+
+        if (mods == ModifierKeys.Control)
+        {
+            switch (e.Key)
+            {
+                case Key.D1:
+                case Key.NumPad1:
+                    SelectTab(0, refreshNow: true);
+                    e.Handled = true;
+                    break;
+                case Key.D2:
+                case Key.NumPad2:
+                    SelectTab(1, refreshNow: true);
+                    e.Handled = true;
+                    break;
+                case Key.D3:
+                case Key.NumPad3:
+                    SelectTab(2, refreshNow: true);
+                    e.Handled = true;
+                    break;
+                case Key.OemComma:
+                    if (_settingsOpen) CloseSettingsToLastTab();
+                    else SelectTab(3, refreshNow: true);
+                    e.Handled = true;
+                    break;
+                case Key.N:
+                    SelectTab(1, refreshNow: true);
+                    CreateNewThreadIfNeeded();
+                    e.Handled = true;
+                    break;
+            }
         }
     }
 
@@ -412,17 +506,21 @@ public partial class FlyoutWindow : Window
                 Direction = 270,
                 Opacity = 0.24
             };
+            ChatComposerBorder.CornerRadius = new CornerRadius(0, 0, theme.FlyoutCornerRadius.BottomRight, theme.FlyoutCornerRadius.BottomLeft);
         }
         else
         {
-            // Crisp flush Windows 10 shell flyout (no clipped shadow overhead!)
+            // Crisp flush Windows 10 shell flyout (zero clipped shadow overhead, sharp corners)
             OuterShell.Margin = new Thickness(0);
             OuterShell.Effect = null;
+            ChatComposerBorder.CornerRadius = new CornerRadius(0);
         }
     }
 
     private void RefreshCurrentVisibleTab(bool force)
     {
+        UpdateSettingsHookIndicator();
+
         if (_settingsOpen || SettingsView.Visibility == Visibility.Visible)
             RefreshSettingsView();
         else if (AgentsView.Visibility == Visibility.Visible)
@@ -431,6 +529,15 @@ public partial class FlyoutWindow : Window
             RefreshChatView();
         else if (ToolsView.Visibility == Visibility.Visible)
             RefreshToolsView(allowAsyncRefresh: true);
+    }
+
+    private void UpdateSettingsHookIndicator()
+    {
+        var hooks = _hooks.GetHookStatuses(_launcher);
+        bool hasUnconnected = hooks.Any(h => !h.IsInstalled);
+        SettingsHookDot.Visibility = !_settings.Current.OnboardingDismissed && hasUnconnected
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     private void RefreshProjectPicker()
@@ -452,6 +559,7 @@ public partial class FlyoutWindow : Window
         {
             _suppressSelectionEvents = false;
         }
+        UpdateComposerProjectHint();
     }
 
     private void RefreshLiveViews(bool force)
@@ -459,12 +567,13 @@ public partial class FlyoutWindow : Window
         var sessions = _sessions.GetSessions();
         var primary = _sessions.GetPrimarySession();
         int unread = _sessions.GetUnreadNotificationCount();
-        TabAgents.Content = unread > 0 ? $"Avisos ({unread})" : "Avisos";
+
+        UpdateAvisosTabBadge(sessions, unread);
 
         // Diff guard: NEVER clear/recreate visual buttons while unchanged (prevents swallowing clicks!)
         var sig = string.Join("|", sessions.Select(s =>
-            $"{s.Id}:{(int)s.State}:{s.Headline}:{s.Detail}:{s.UnreadNotification}:{s.WindowHandle != nint.Zero}"))
-            + $"#{primary.Id}#{unread}";
+            $"{s.Id}:{(int)s.State}:{(int)s.EffectiveBrand}:{s.Headline}:{s.Detail}:{s.UnreadNotification}:{s.WindowHandle != nint.Zero}"))
+            + $"#{primary.Id}#{unread}#{ActiveTheme.IsDark}#{ActiveTheme.IsWindows11}";
         if (!force && sig == _lastRenderedSessionsSig)
             return;
         _lastRenderedSessionsSig = sig;
@@ -473,58 +582,33 @@ public partial class FlyoutWindow : Window
 
         if (sessions.Count == 0)
         {
-            var emptyBox = new Border
-            {
-                CornerRadius = _theme.Current.ControlCornerRadius,
-                Background = (System.Windows.Media.Brush)FindResource("FlyoutElevatedBrush"),
-                BorderBrush = (System.Windows.Media.Brush)FindResource("FlyoutBorderBrush"),
-                BorderThickness = new Thickness(1),
-                Padding = new Thickness(12, 12, 12, 12),
-                Margin = new Thickness(0, 2, 0, 0)
-            };
-            var emptyStack = new StackPanel();
-            emptyStack.Children.Add(new TextBlock
-            {
-                Text = "Tudo tranquilo",
-                FontSize = 12.5,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = (System.Windows.Media.Brush)FindResource("TextPrimaryBrush")
-            });
-            emptyStack.Children.Add(new TextBlock
-            {
-                Text = "Avisos de conclusão, erro e aprovação aparecem aqui no lugar de popups.",
-                FontSize = 11.5,
-                TextWrapping = TextWrapping.Wrap,
-                Foreground = (System.Windows.Media.Brush)FindResource("TextMutedBrush"),
-                Margin = new Thickness(0, 3, 0, 0)
-            });
-            emptyBox.Child = emptyStack;
-            AgentsListPanel.Children.Add(emptyBox);
+            AgentsListPanel.Children.Add(BuildEmptyAgentsState());
         }
         else
         {
             bool hasDismissable = sessions.Any(s => s.IsActionableAlert);
             if (hasDismissable)
             {
-                var bar = new DockPanel { Margin = new Thickness(2, 0, 2, 6) };
-                var clearBtn = new System.Windows.Controls.Button
+                var bar = new DockPanel { Margin = new Thickness(2, 0, 2, 5) };
+                var clearBtn = new WpfButton
                 {
                     Style = (Style)FindResource("GhostButtonStyle"),
                     Content = "Limpar avisos",
                     FontSize = 11,
-                    Foreground = (System.Windows.Media.Brush)FindResource("AccentTextBrush"),
+                    Foreground = (MediaBrush)FindResource("AccentTextBrush"),
                     Padding = new Thickness(6, 2, 6, 2)
                 };
+                AutomationProperties.SetName(clearBtn, "Limpar todos os avisos");
                 clearBtn.Click += (_, _) => _sessions.DismissAllNotifications();
                 DockPanel.SetDock(clearBtn, Dock.Right);
                 bar.Children.Add(clearBtn);
 
                 bar.Children.Add(new TextBlock
                 {
-                    Text = unread > 0 ? $"{unread} aviso(s) pendente(s)" : "Em andamento",
+                    Text = unread > 0 ? $"{unread} {(unread == 1 ? "aviso pendente" : "avisos pendentes")}" : "Em andamento",
                     FontSize = 11,
                     FontWeight = FontWeights.SemiBold,
-                    Foreground = (System.Windows.Media.Brush)FindResource("TextMutedBrush"),
+                    Foreground = (MediaBrush)FindResource("TextMutedBrush"),
                     VerticalAlignment = VerticalAlignment.Center
                 });
                 AgentsListPanel.Children.Add(bar);
@@ -541,75 +625,246 @@ public partial class FlyoutWindow : Window
             UpdateAdaptiveSizeAndPosition();
     }
 
+    private void UpdateAvisosTabBadge(IReadOnlyList<AgentSession> sessions, int unread)
+    {
+        if (unread > 0)
+        {
+            ActiveCountBadge.Visibility = Visibility.Visible;
+            ActiveCountText.Text = unread > 9 ? "9+" : unread.ToString();
+
+            bool hasWaiting = sessions.Any(s => s.State == AgentState.WaitingInput);
+            bool hasError = sessions.Any(s => s.State == AgentState.Error);
+            if (hasError)
+            {
+                ActiveCountBadge.Background = (MediaBrush)FindResource("ErrorSubtleBrush");
+                ActiveCountText.Foreground = (MediaBrush)FindResource("ErrorAccentBrush");
+            }
+            else if (hasWaiting)
+            {
+                ActiveCountBadge.Background = (MediaBrush)FindResource("WarningSubtleBrush");
+                ActiveCountText.Foreground = (MediaBrush)FindResource("WarningAccentBrush");
+            }
+            else
+            {
+                ActiveCountBadge.Background = (MediaBrush)FindResource("AccentSubtleBrush");
+                ActiveCountText.Foreground = (MediaBrush)FindResource("AccentTextBrush");
+            }
+        }
+        else if (sessions.Count > 0)
+        {
+            ActiveCountBadge.Visibility = Visibility.Visible;
+            ActiveCountText.Text = sessions.Count.ToString();
+            ActiveCountBadge.Background = (MediaBrush)FindResource("FlyoutControlBrush");
+            ActiveCountText.Foreground = (MediaBrush)FindResource("TextSecondaryBrush");
+        }
+        else
+        {
+            ActiveCountBadge.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private UIElement BuildEmptyAgentsState()
+    {
+        var hooks = _hooks.GetHookStatuses(_launcher);
+        bool hasUnconnectedHooks = hooks.Any(h => !h.IsInstalled);
+
+        var emptyBox = new Border
+        {
+            CornerRadius = ActiveTheme.ControlCornerRadius,
+            Background = (MediaBrush)FindResource("FlyoutElevatedBrush"),
+            BorderBrush = (MediaBrush)FindResource("FlyoutBorderBrush"),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(12, 9, 12, 9),
+            Margin = new Thickness(0, 1, 0, 0)
+        };
+
+        var stack = new StackPanel();
+
+        var headerRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var icon = new MascotView
+        {
+            Provider = _settings.Current.DefaultChatProvider,
+            Brand = BrandCatalog.FromCliProvider(_settings.Current.DefaultChatProvider),
+            AgentState = AgentState.Ready,
+            Animate = false,
+            ShowStatusDot = false,
+            Width = 18,
+            Height = 15,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 7, 0)
+        };
+        icon.ApplyTheme(ActiveTheme.IsDark, ActiveTheme.AccentColor);
+        headerRow.Children.Add(icon);
+
+        headerRow.Children.Add(new TextBlock
+        {
+            Text = "Tudo tranquilo",
+            FontSize = 12.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = (MediaBrush)FindResource("TextPrimaryBrush"),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        stack.Children.Add(headerRow);
+
+        stack.Children.Add(new TextBlock
+        {
+            Text = "Avisos de conclusão, erro e aprovação aparecem aqui.",
+            FontSize = 11.2,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = (MediaBrush)FindResource("TextMutedBrush"),
+            Margin = new Thickness(0, 3, 0, 8)
+        });
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal };
+
+        var chatBtn = new WpfButton
+        {
+            Style = (Style)FindResource("FlatButtonStyle"),
+            Content = "Iniciar chat",
+            FontSize = 11,
+            Padding = new Thickness(9, 4, 9, 4),
+            Margin = new Thickness(0, 0, 6, 0)
+        };
+        chatBtn.Click += (_, _) => SelectTab(1, refreshNow: true);
+        actions.Children.Add(chatBtn);
+
+        if (hasUnconnectedHooks)
+        {
+            var hooksBtn = new WpfButton
+            {
+                Style = (Style)FindResource("GhostButtonStyle"),
+                Content = "Configurar hooks",
+                FontSize = 11,
+                Foreground = (MediaBrush)FindResource("AccentTextBrush"),
+                Padding = new Thickness(8, 4, 8, 4),
+                Margin = new Thickness(0, 0, 4, 0)
+            };
+            hooksBtn.Click += (_, _) =>
+            {
+                _settings.Update(s => s.OnboardingDismissed = true);
+                SelectTab(3, refreshNow: true);
+            };
+            actions.Children.Add(hooksBtn);
+
+            var testBtn = new WpfButton
+            {
+                Style = (Style)FindResource("GhostButtonStyle"),
+                Content = "Testar",
+                FontSize = 11,
+                Foreground = (MediaBrush)FindResource("TextSecondaryBrush"),
+                Padding = new Thickness(7, 4, 7, 4),
+                ToolTip = "Simular um evento ao vivo na Ilha"
+            };
+            testBtn.Click += (_, _) =>
+            {
+                var proj = GetSelectedProject();
+                _sessions.TriggerDemoPulse(_settings.Current.DefaultChatProvider, proj.Name);
+                RefreshLiveViews(force: true);
+            };
+            actions.Children.Add(testBtn);
+        }
+        else
+        {
+            var toolsBtn = new WpfButton
+            {
+                Style = (Style)FindResource("GhostButtonStyle"),
+                Content = "Ferramentas",
+                FontSize = 11,
+                Foreground = (MediaBrush)FindResource("TextSecondaryBrush"),
+                Padding = new Thickness(8, 4, 8, 4)
+            };
+            toolsBtn.Click += (_, _) => SelectTab(2, refreshNow: true);
+            actions.Children.Add(toolsBtn);
+        }
+
+        stack.Children.Add(actions);
+        emptyBox.Child = stack;
+        return emptyBox;
+    }
+
     private UIElement BuildSessionRow(AgentSession session, bool isPrimary)
     {
-        var stripeColor = session.State switch
+        var brand = session.EffectiveBrand;
+        var isDark = ActiveTheme.IsDark;
+        var brandColor = ThemeService.GetBrandColor(brand, isDark);
+
+        MediaColor semanticAccent = session.State switch
         {
-            AgentState.WaitingInput => MediaColor.FromRgb(0xFF, 0xB9, 0x00),
-            AgentState.Error => MediaColor.FromRgb(0xE8, 0x11, 0x23),
-            AgentState.Done => MediaColor.FromRgb(0x16, 0xC6, 0x0C),
-            _ => ThemeService.GetProviderColor(session.Provider, _theme.Current.IsDark)
+            AgentState.WaitingInput => isDark ? MediaColor.FromRgb(0xF5, 0xB0, 0x41) : MediaColor.FromRgb(0xB4, 0x5D, 0x00),
+            AgentState.Error => isDark ? MediaColor.FromRgb(0xF2, 0x6B, 0x6B) : MediaColor.FromRgb(0xC4, 0x2B, 0x1C),
+            AgentState.Done => isDark ? MediaColor.FromRgb(0x3B, 0xC9, 0x83) : MediaColor.FromRgb(0x0E, 0x7A, 0x45),
+            _ => brandColor
         };
 
-        var rowBorder = new Border
+        var readableSemantic = ThemeService.EnsureReadableBrandText(semanticAccent, isDark);
+        bool emphasized = isPrimary || session.IsActionableAlert;
+
+        MediaBrush rowBg = emphasized
+            ? CreateFrozenBrush(BlendColor(ActiveTheme.FlyoutElevated, semanticAccent, isDark ? 0.09 : 0.05))
+            : MediaBrushes.Transparent;
+        MediaBrush rowBorder = emphasized
+            ? CreateFrozenBrush(MediaColor.FromArgb(isDark ? (byte)0x62 : (byte)0x4A, semanticAccent.R, semanticAccent.G, semanticAccent.B))
+            : MediaBrushes.Transparent;
+
+        var rowBtn = new WpfButton
         {
-            CornerRadius = _theme.Current.ControlCornerRadius,
-            Background = (isPrimary || session.IsActionableAlert)
-                ? (System.Windows.Media.Brush)FindResource("FlyoutElevatedBrush")
-                : System.Windows.Media.Brushes.Transparent,
-            BorderBrush = (isPrimary || session.IsActionableAlert)
-                ? (System.Windows.Media.Brush)FindResource("FlyoutBorderBrush")
-                : System.Windows.Media.Brushes.Transparent,
-            BorderThickness = new Thickness(1),
-            Margin = new Thickness(0, 0, 0, 6),
-            Cursor = System.Windows.Input.Cursors.Hand
+            Style = (Style)FindResource("InteractiveRowButtonStyle"),
+            Background = rowBg,
+            BorderBrush = rowBorder,
+            Padding = new Thickness(9, 7, 7, 7),
+            Margin = new Thickness(0, 0, 0, 5),
+            ToolTip = session.WindowHandle != nint.Zero
+                ? "Fixar na barra e focar janela"
+                : "Exibir este agente na barra de tarefas"
         };
+        AutomationProperties.SetName(rowBtn, $"{session.SourceName}, {session.Headline}");
 
         var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var stripe = new Border { Background = new SolidColorBrush(stripeColor) };
-        Grid.SetColumn(stripe, 0);
-        grid.Children.Add(stripe);
-
         var mascot = new MascotView
         {
             Provider = session.Provider,
+            Brand = brand,
             AgentState = session.State,
             Animate = true,
             Width = 22,
             Height = 18,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(9, 8, 9, 8)
+            Margin = new Thickness(0, 0, 9, 0)
         };
-        mascot.ApplyTheme(_theme.Current.IsDark, _theme.Current.AccentColor);
-        Grid.SetColumn(mascot, 1);
+        mascot.ApplyTheme(isDark, ActiveTheme.AccentColor);
+        Grid.SetColumn(mascot, 0);
         grid.Children.Add(mascot);
 
-        var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 7, 6, 7) };
+        var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
 
-        var titleText = session.SourceName;
-        var stateSuffix = $" · {session.Headline}";
-
-        var topLine = new DockPanel();
+        var topLine = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         topLine.Children.Add(new TextBlock
         {
-            Text = titleText,
+            Text = session.SourceName,
             FontSize = 12,
             FontWeight = FontWeights.SemiBold,
-            Foreground = (System.Windows.Media.Brush)FindResource("TextPrimaryBrush")
+            Foreground = (MediaBrush)FindResource("TextPrimaryBrush"),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 6, 0)
         });
-        topLine.Children.Add(new TextBlock
+
+        topLine.Children.Add(new Border
         {
-            Text = stateSuffix,
-            FontSize = 11.5,
-            FontWeight = session.IsActionableAlert ? FontWeights.SemiBold : FontWeights.Normal,
-            Foreground = session.IsActionableAlert
-                ? new SolidColorBrush(stripeColor)
-                : (System.Windows.Media.Brush)FindResource("TextSecondaryBrush")
+            CornerRadius = new CornerRadius(ActiveTheme.IsWindows11 ? 4 : 2),
+            Background = CreateFrozenBrush(MediaColor.FromArgb(isDark ? (byte)0x26 : (byte)0x18, semanticAccent.R, semanticAccent.G, semanticAccent.B)),
+            Padding = new Thickness(5, 1, 5, 1),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(session.Headline) ? session.ShortStateLabel : session.Headline,
+                FontSize = 10,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = CreateFrozenBrush(readableSemantic)
+            }
         });
         textStack.Children.Add(topLine);
 
@@ -620,35 +875,36 @@ public partial class FlyoutWindow : Window
             {
                 Text = sub,
                 FontSize = 11.2,
-                Foreground = (System.Windows.Media.Brush)FindResource("TextSecondaryBrush"),
+                Foreground = (MediaBrush)FindResource("TextSecondaryBrush"),
                 TextWrapping = TextWrapping.Wrap,
-                MaxHeight = 32,
+                MaxHeight = 30,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 Margin = new Thickness(0, 2, 4, 0)
             });
         }
 
-        Grid.SetColumn(textStack, 2);
+        Grid.SetColumn(textStack, 1);
         grid.Children.Add(textStack);
 
         var actions = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 6, 0)
+            Margin = new Thickness(4, 0, 0, 0)
         };
 
         if (session.WindowHandle != nint.Zero)
         {
-            var focusBtn = new System.Windows.Controls.Button
+            var focusBtn = new WpfButton
             {
                 Style = (Style)FindResource("FlatButtonStyle"),
                 Content = "Focar",
                 FontSize = 11,
                 MinHeight = 26,
-                Padding = new Thickness(9, 3, 9, 3),
+                Padding = new Thickness(8, 3, 8, 3),
                 VerticalAlignment = VerticalAlignment.Center
             };
+            AutomationProperties.SetName(focusBtn, $"Focar janela de {session.SourceName}");
             focusBtn.Click += (_, e) =>
             {
                 e.Handled = true;
@@ -662,19 +918,20 @@ public partial class FlyoutWindow : Window
         if (session.IsActionableAlert)
         {
             // Minimum 26x26 hit target per WCAG 2.2 SC 2.5.8
-            var dismissBtn = new System.Windows.Controls.Button
+            var dismissBtn = new WpfButton
             {
                 Style = (Style)FindResource("GhostButtonStyle"),
                 Content = "✕",
                 FontSize = 11,
                 MinWidth = 26,
                 MinHeight = 26,
-                Foreground = (System.Windows.Media.Brush)FindResource("TextSecondaryBrush"),
+                Foreground = (MediaBrush)FindResource("TextSecondaryBrush"),
                 Padding = new Thickness(4, 2, 4, 2),
                 Margin = new Thickness(3, 0, 0, 0),
                 ToolTip = "Dispensar aviso",
                 VerticalAlignment = VerticalAlignment.Center
             };
+            AutomationProperties.SetName(dismissBtn, $"Dispensar aviso de {session.SourceName}");
             dismissBtn.Click += (_, e) =>
             {
                 e.Handled = true;
@@ -683,11 +940,11 @@ public partial class FlyoutWindow : Window
             actions.Children.Add(dismissBtn);
         }
 
-        Grid.SetColumn(actions, 3);
+        Grid.SetColumn(actions, 2);
         grid.Children.Add(actions);
 
-        rowBorder.Child = grid;
-        rowBorder.MouseLeftButtonUp += (_, _) =>
+        rowBtn.Content = grid;
+        rowBtn.Click += (_, _) =>
         {
             _sessions.SelectSessionById(session.Id);
             if (!string.IsNullOrWhiteSpace(session.ProjectPath))
@@ -700,7 +957,7 @@ public partial class FlyoutWindow : Window
             }
         };
 
-        return rowBorder;
+        return rowBtn;
     }
 
     private void RefreshChatView()
@@ -709,9 +966,10 @@ public partial class FlyoutWindow : Window
         try
         {
             var installedProviders = _launcher.GetInstalledChatProviders();
+            var hasCli = installedProviders.Count > 0;
             var defaultProv = installedProviders.Contains(_settings.Current.DefaultChatProvider)
                 ? _settings.Current.DefaultChatProvider
-                : (installedProviders.Count > 0 ? installedProviders[0] : ProviderKind.Claude);
+                : (hasCli ? installedProviders[0] : ProviderKind.Claude);
 
             var threads = _chat.GetThreads();
             if (threads.Count == 0)
@@ -729,137 +987,517 @@ public partial class FlyoutWindow : Window
                 _activeThread = threads.First(t => t.Id == _activeThread.Id);
             }
 
-            if (_activeThread.Messages.Count == 0 && installedProviders.Count > 0 && !installedProviders.Contains(_activeThread.Provider))
+            if (_activeThread.Messages.Count == 0 && hasCli && !installedProviders.Contains(_activeThread.Provider))
                 _activeThread.Provider = defaultProv;
 
+            // Dynamically build brand-identity provider pills ONLY for installed CLIs
             InstalledProvidersPanel.Children.Clear();
+            var isDark = ActiveTheme.IsDark;
             foreach (var prov in installedProviders)
             {
-                var rb = new System.Windows.Controls.RadioButton
+                var provBrand = BrandCatalog.FromCliProvider(prov);
+                var profile = BrandCatalog.Get(provBrand);
+                var provColor = profile.GetPrimary(isDark);
+                bool selected = _activeThread.Provider == prov;
+
+                var pillContent = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                var miniIcon = new MascotView
                 {
-                    Style = (Style)FindResource("NavTabStyle"),
-                    GroupName = "ChatProv",
-                    Content = prov.ToString(),
-                    Tag = prov,
-                    Padding = new Thickness(9, 4, 9, 4),
-                    IsChecked = _activeThread.Provider == prov
+                    Provider = prov,
+                    Brand = provBrand,
+                    Animate = false,
+                    ShowStatusDot = false,
+                    Width = 15,
+                    Height = 13,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 5, 0)
                 };
+                miniIcon.ApplyTheme(isDark, ActiveTheme.AccentColor);
+                pillContent.Children.Add(miniIcon);
+                pillContent.Children.Add(new TextBlock
+                {
+                    Text = profile.ShortName,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+
+                var rb = new WpfRadioButton
+                {
+                    Style = (Style)FindResource("BrandPillRadioStyle"),
+                    GroupName = "ChatProv",
+                    Content = pillContent,
+                    Tag = prov,
+                    Margin = new Thickness(0, 0, 4, 0),
+                    IsChecked = selected,
+                    Background = selected
+                        ? CreateFrozenBrush(MediaColor.FromArgb(isDark ? (byte)0x26 : (byte)0x18, provColor.R, provColor.G, provColor.B))
+                        : MediaBrushes.Transparent,
+                    BorderBrush = selected
+                        ? CreateFrozenBrush(MediaColor.FromArgb(isDark ? (byte)0x70 : (byte)0x58, provColor.R, provColor.G, provColor.B))
+                        : MediaBrushes.Transparent
+                };
+                AutomationProperties.SetName(rb, $"Usar {profile.DisplayName} no chat");
                 rb.Checked += OnDynamicChatProviderChecked;
                 InstalledProvidersPanel.Children.Add(rb);
             }
 
-            OpenProviderBtn.Visibility = installedProviders.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            OpenProviderBtn.Visibility = hasCli ? Visibility.Visible : Visibility.Collapsed;
+            NewThreadBtn.IsEnabled = hasCli && _activeThread.Messages.Count > 0;
 
-            bool showThreadBar = threads.Count > 1 || _activeThread.Messages.Count > 0;
+            bool showThreadBar = hasCli && (threads.Count > 1 || _activeThread.Messages.Count > 0);
             ThreadBar.Visibility = showThreadBar ? Visibility.Visible : Visibility.Collapsed;
             ThreadCombo.ItemsSource = threads;
             ThreadCombo.SelectedItem = _activeThread;
 
-            UpdateChatPlaceholder();
+            ChatInputBox.IsEnabled = hasCli;
+            UpdateChatPlaceholder(hasCli);
+            UpdateSendButtonState(hasCli);
+            UpdateComposerProjectHint();
         }
         finally
         {
             _suppressSelectionEvents = false;
         }
 
-        RenderChatMessages();
+        RenderChatMessages(forceFullRebuild: true);
     }
 
-    private void RenderChatMessages()
+    private void UpdateSendButtonState(bool? hasInstalledCli = null)
     {
-        ChatMessagesPanel.Children.Clear();
-        SendChatBtn.Content = _chat.IsStreaming ? "Parar" : "Enviar";
+        bool hasCli = hasInstalledCli ?? _launcher.GetInstalledChatProviders().Count > 0;
+        var prov = _activeThread?.Provider ?? ProviderKind.Claude;
+        var brand = BrandCatalog.FromCliProvider(prov);
+        var isDark = ActiveTheme.IsDark;
 
-        if (_activeThread is null || _activeThread.Messages.Count == 0)
+        if (_chat.IsStreaming)
         {
-            var prov = _activeThread?.Provider ?? ProviderKind.Claude;
-            var proj = GetSelectedProject();
-            var empty = new StackPanel
-            {
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
-                Margin = new Thickness(0, 18, 0, 14)
-            };
+            SendChatBtn.Content = "Parar";
+            SendChatBtn.IsEnabled = true;
+            var errColor = isDark ? MediaColor.FromRgb(0xF2, 0x6B, 0x6B) : MediaColor.FromRgb(0xC4, 0x2B, 0x1C);
+            SendChatBtn.Background = CreateFrozenBrush(errColor);
+            SendChatBtn.Foreground = CreateFrozenBrush(ThemeService.GetReadableForeground(errColor));
+            AutomationProperties.SetName(SendChatBtn, "Parar geração da resposta");
+            return;
+        }
 
-            var mascot = new MascotView
-            {
-                Provider = prov,
-                AgentState = AgentState.Ready,
-                Animate = true,
-                Width = 26,
-                Height = 22,
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
-                Margin = new Thickness(0, 0, 0, 6)
-            };
-            mascot.ApplyTheme(_theme.Current.IsDark, _theme.Current.AccentColor);
-            empty.Children.Add(mascot);
-
-            empty.Children.Add(new TextBlock
-            {
-                Text = proj.Name,
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
-                FontSize = 12,
-                Foreground = (System.Windows.Media.Brush)FindResource("TextMutedBrush")
-            });
-
-            ChatMessagesPanel.Children.Add(empty);
+        SendChatBtn.Content = "Enviar";
+        bool canSend = hasCli && !string.IsNullOrWhiteSpace(ChatInputBox.Text);
+        SendChatBtn.IsEnabled = canSend;
+        if (canSend)
+        {
+            var brandColor = ThemeService.GetBrandColor(brand, isDark);
+            SendChatBtn.Background = CreateFrozenBrush(brandColor);
+            SendChatBtn.Foreground = CreateFrozenBrush(ThemeService.GetReadableForeground(brandColor));
         }
         else
         {
-            foreach (var msg in _activeThread.Messages)
-            {
-                bool isUser = msg.Role == "user";
-                var bubble = new Border
-                {
-                    CornerRadius = _theme.Current.ControlCornerRadius,
-                    Background = isUser
-                        ? (System.Windows.Media.Brush)FindResource("AccentSubtleBrush")
-                        : (System.Windows.Media.Brush)FindResource("FlyoutElevatedBrush"),
-                    BorderBrush = msg.IsError
-                        ? (System.Windows.Media.Brush)FindResource("ErrorAccentBrush")
-                        : (isUser ? System.Windows.Media.Brushes.Transparent : (System.Windows.Media.Brush)FindResource("FlyoutBorderBrush")),
-                    BorderThickness = new Thickness(1),
-                    Padding = new Thickness(10, 7, 10, 7),
-                    Margin = isUser ? new Thickness(42, 0, 0, 8) : new Thickness(0, 0, 20, 8),
-                    HorizontalAlignment = isUser ? System.Windows.HorizontalAlignment.Right : System.Windows.HorizontalAlignment.Stretch
-                };
+            SendChatBtn.Background = (MediaBrush)FindResource("FlyoutControlBrush");
+            SendChatBtn.Foreground = (MediaBrush)FindResource("TextMutedBrush");
+        }
+        AutomationProperties.SetName(SendChatBtn, "Enviar mensagem");
+    }
 
-                var stack = new StackPanel();
-                if (!isUser)
+    private void UpdateStreamingMessageInPlace()
+    {
+        if (_activeThread is null || _activeThread.Messages.Count == 0)
+        {
+            RenderChatMessages(forceFullRebuild: true);
+            return;
+        }
+
+        var last = _activeThread.Messages[^1];
+        if (!string.Equals(last.Id, _streamingMessageId, StringComparison.Ordinal) || _streamingBodyBox is null)
+        {
+            RenderChatMessages(forceFullRebuild: true);
+            return;
+        }
+
+        var activeProv = _activeThread.Provider;
+        var activeProfile = BrandCatalog.Get(BrandCatalog.FromCliProvider(activeProv));
+
+        bool nearBottom = ChatScroll.ScrollableHeight <= 1 || (ChatScroll.ScrollableHeight - ChatScroll.VerticalOffset) < 44;
+        _streamingBodyBox.Text = string.IsNullOrEmpty(last.Content) && last.IsStreaming ? "Pensando..." : last.Content;
+        if (_streamingHeaderText is not null)
+            _streamingHeaderText.Text = last.IsStreaming ? $"{activeProfile.ShortName} · respondendo..." : activeProfile.ShortName;
+
+        UpdateSendButtonState();
+
+        if (!last.IsStreaming)
+        {
+            // Streaming finished — rebuild cleanly once so Copy / Retry controls appear
+            RenderChatMessages(forceFullRebuild: true);
+            return;
+        }
+
+        if (nearBottom)
+            ChatScroll.ScrollToEnd();
+    }
+
+    private void RenderChatMessages(bool forceFullRebuild = true)
+    {
+        if (!forceFullRebuild && _chat.IsStreaming && _streamingBodyBox is not null)
+        {
+            UpdateStreamingMessageInPlace();
+            return;
+        }
+
+        ChatMessagesPanel.Children.Clear();
+        _streamingMessageId = null;
+        _streamingBodyBox = null;
+        _streamingHeaderText = null;
+
+        var installedProviders = _launcher.GetInstalledChatProviders();
+        bool hasCli = installedProviders.Count > 0;
+        UpdateSendButtonState(hasCli);
+
+        if (!hasCli)
+        {
+            ChatMessagesPanel.Children.Add(BuildNoCliEmptyState());
+            if (_isOpen && ChatView.Visibility == Visibility.Visible)
+                UpdateAdaptiveSizeAndPosition();
+            return;
+        }
+
+        var activeProv = _activeThread?.Provider ?? installedProviders[0];
+        var activeBrand = BrandCatalog.FromCliProvider(activeProv);
+        var activeProfile = BrandCatalog.Get(activeBrand);
+        var isDark = ActiveTheme.IsDark;
+        var brandColor = activeProfile.GetPrimary(isDark);
+        var readableBrand = ThemeService.EnsureReadableBrandText(brandColor, isDark);
+
+        if (_activeThread is null || _activeThread.Messages.Count == 0)
+        {
+            ChatMessagesPanel.Children.Add(BuildChatStarterEmptyState(activeProv, activeBrand, activeProfile, readableBrand, brandColor, isDark));
+            if (_isOpen && ChatView.Visibility == Visibility.Visible)
+                UpdateAdaptiveSizeAndPosition();
+            return;
+        }
+
+        string? lastUserPrompt = null;
+        for (int i = 0; i < _activeThread.Messages.Count; i++)
+        {
+            var msg = _activeThread.Messages[i];
+            bool isUser = msg.Role == "user";
+            if (isUser) lastUserPrompt = msg.Content;
+
+            var bubble = new Border
+            {
+                CornerRadius = ActiveTheme.ControlCornerRadius,
+                Background = isUser
+                    ? CreateFrozenBrush(MediaColor.FromArgb(isDark ? (byte)0x26 : (byte)0x16, brandColor.R, brandColor.G, brandColor.B))
+                    : (msg.IsError
+                        ? (MediaBrush)FindResource("ErrorSubtleBrush")
+                        : (MediaBrush)FindResource("FlyoutElevatedBrush")),
+                BorderBrush = msg.IsError
+                    ? (MediaBrush)FindResource("ErrorAccentBrush")
+                    : (isUser
+                        ? CreateFrozenBrush(MediaColor.FromArgb(isDark ? (byte)0x4C : (byte)0x38, brandColor.R, brandColor.G, brandColor.B))
+                        : (msg.IsStreaming
+                            ? CreateFrozenBrush(MediaColor.FromArgb(isDark ? (byte)0x6C : (byte)0x54, brandColor.R, brandColor.G, brandColor.B))
+                            : (MediaBrush)FindResource("FlyoutBorderBrush"))),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 7, 10, 7),
+                Margin = isUser ? new Thickness(42, 0, 0, 8) : new Thickness(0, 0, 14, 8),
+                HorizontalAlignment = isUser ? WpfHorizontalAlignment.Right : WpfHorizontalAlignment.Stretch
+            };
+
+            var stack = new StackPanel();
+            TextBlock? headerLabel = null;
+
+            if (!isUser)
+            {
+                var headerDock = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+
+                if (!msg.IsStreaming && !string.IsNullOrWhiteSpace(msg.Content))
                 {
-                    stack.Children.Add(new TextBlock
+                    var copyBtn = new WpfButton
                     {
-                        Text = msg.IsStreaming ? $"{_activeThread.Provider}..." : _activeThread.Provider.ToString(),
+                        Style = (Style)FindResource("GhostButtonStyle"),
+                        Content = "Copiar",
                         FontSize = 10.5,
-                        FontWeight = FontWeights.SemiBold,
-                        Foreground = new SolidColorBrush(ThemeService.GetProviderColor(_activeThread.Provider, _theme.Current.IsDark)),
-                        Margin = new Thickness(0, 0, 0, 3)
-                    });
+                        Foreground = (MediaBrush)FindResource("TextMutedBrush"),
+                        Padding = new Thickness(6, 2, 6, 2)
+                    };
+                    AutomationProperties.SetName(copyBtn, "Copiar resposta");
+                    var textToCopy = msg.Content;
+                    copyBtn.Click += async (_, _) =>
+                    {
+                        try
+                        {
+                            WpfClipboard.SetText(textToCopy);
+                            copyBtn.Content = "Copiado";
+                            await Task.Delay(1400);
+                            copyBtn.Content = "Copiar";
+                        }
+                        catch
+                        {
+                            ShowToast("Não foi possível acessar a área de transferência.", ToastKind.Error);
+                        }
+                    };
+                    DockPanel.SetDock(copyBtn, Dock.Right);
+                    headerDock.Children.Add(copyBtn);
                 }
 
-                stack.Children.Add(new System.Windows.Controls.TextBox
+                var leftHeader = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                var msgIcon = new MascotView
                 {
-                    Text = string.IsNullOrEmpty(msg.Content) && msg.IsStreaming ? "Pensando..." : msg.Content,
-                    IsReadOnly = true,
-                    BorderThickness = new Thickness(0),
-                    Background = System.Windows.Media.Brushes.Transparent,
-                    Foreground = msg.IsError
-                        ? (System.Windows.Media.Brush)FindResource("ErrorAccentBrush")
-                        : (System.Windows.Media.Brush)FindResource("TextPrimaryBrush"),
-                    FontFamily = (MediaFontFamily)FindResource("UiFontFamily"),
-                    FontSize = 12,
-                    TextWrapping = TextWrapping.Wrap,
-                    Padding = new Thickness(0)
+                    Provider = activeProv,
+                    Brand = activeBrand,
+                    AgentState = msg.IsError ? AgentState.Error : (msg.IsStreaming ? AgentState.Working : AgentState.Ready),
+                    Animate = msg.IsStreaming,
+                    ShowStatusDot = false,
+                    Width = 14,
+                    Height = 12,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 5, 0)
+                };
+                msgIcon.ApplyTheme(isDark, ActiveTheme.AccentColor);
+                leftHeader.Children.Add(msgIcon);
+
+                headerLabel = new TextBlock
+                {
+                    Text = msg.IsStreaming ? $"{activeProfile.ShortName} · respondendo..." : activeProfile.ShortName,
+                    FontSize = 11,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = msg.IsError ? (MediaBrush)FindResource("ErrorAccentBrush") : CreateFrozenBrush(readableBrand),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                leftHeader.Children.Add(headerLabel);
+
+                leftHeader.Children.Add(new TextBlock
+                {
+                    Text = $" · {msg.Timestamp.ToLocalTime():HH:mm}",
+                    FontSize = 10,
+                    Foreground = (MediaBrush)FindResource("TextMutedBrush"),
+                    VerticalAlignment = VerticalAlignment.Center
                 });
 
-                bubble.Child = stack;
-                ChatMessagesPanel.Children.Add(bubble);
+                headerDock.Children.Add(leftHeader);
+                stack.Children.Add(headerDock);
             }
 
-            ChatScroll.ScrollToEnd();
+            var bodyBox = new WpfTextBox
+            {
+                Text = string.IsNullOrEmpty(msg.Content) && msg.IsStreaming ? "Pensando..." : msg.Content,
+                IsReadOnly = true,
+                BorderThickness = new Thickness(0),
+                Background = MediaBrushes.Transparent,
+                Foreground = (MediaBrush)FindResource("TextPrimaryBrush"),
+                FontFamily = (MediaFontFamily)FindResource("UiFontFamily"),
+                FontSize = 12,
+                TextWrapping = TextWrapping.Wrap,
+                Padding = new Thickness(0)
+            };
+            stack.Children.Add(bodyBox);
+
+            // Actionable error recovery controls (Retry + Open in Terminal)
+            if (!isUser && msg.IsError && !msg.IsStreaming)
+            {
+                var recoveryRow = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Margin = new Thickness(0, 7, 0, 0)
+                };
+
+                if (!string.IsNullOrWhiteSpace(lastUserPrompt))
+                {
+                    var retryPrompt = lastUserPrompt;
+                    var retryBtn = new WpfButton
+                    {
+                        Style = (Style)FindResource("FlatButtonStyle"),
+                        Content = "Tentar novamente",
+                        FontSize = 11,
+                        Padding = new Thickness(9, 4, 9, 4),
+                        Margin = new Thickness(0, 0, 6, 0)
+                    };
+                    retryBtn.Click += (_, _) => _ = SendPromptTextAsync(retryPrompt);
+                    recoveryRow.Children.Add(retryBtn);
+                }
+
+                var termBtn = new WpfButton
+                {
+                    Style = (Style)FindResource("GhostButtonStyle"),
+                    Content = "Abrir no terminal",
+                    FontSize = 11,
+                    Padding = new Thickness(8, 4, 8, 4)
+                };
+                termBtn.Click += OnOpenActiveProviderClick;
+                recoveryRow.Children.Add(termBtn);
+
+                stack.Children.Add(recoveryRow);
+            }
+
+            if (msg.IsStreaming)
+            {
+                _streamingMessageId = msg.Id;
+                _streamingBodyBox = bodyBox;
+                _streamingHeaderText = headerLabel;
+            }
+
+            bubble.Child = stack;
+            ChatMessagesPanel.Children.Add(bubble);
         }
+
+        ChatScroll.ScrollToEnd();
 
         if (_isOpen && ChatView.Visibility == Visibility.Visible)
             UpdateAdaptiveSizeAndPosition();
+    }
+
+    private UIElement BuildNoCliEmptyState()
+    {
+        var card = new Border
+        {
+            CornerRadius = ActiveTheme.ControlCornerRadius,
+            Background = (MediaBrush)FindResource("FlyoutSurfaceSubtleBrush"),
+            BorderBrush = (MediaBrush)FindResource("DividerBrush"),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(12, 12, 12, 12),
+            Margin = new Thickness(0, 4, 0, 4)
+        };
+
+        var stack = new StackPanel { HorizontalAlignment = WpfHorizontalAlignment.Center };
+        stack.Children.Add(new TextBlock
+        {
+            Text = "Nenhum CLI de IA detectado",
+            FontSize = 12.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = (MediaBrush)FindResource("TextPrimaryBrush"),
+            HorizontalAlignment = WpfHorizontalAlignment.Center,
+            Margin = new Thickness(0, 0, 0, 4)
+        });
+
+        stack.Children.Add(new TextBlock
+        {
+            Text = "Instale Claude Code, Gemini CLI ou Codex CLI no PATH para conversar diretamente na pasta do projeto.",
+            FontSize = 11,
+            Foreground = (MediaBrush)FindResource("TextMutedBrush"),
+            TextAlignment = TextAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
+            MaxWidth = 310,
+            Margin = new Thickness(0, 0, 0, 10)
+        });
+
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = WpfHorizontalAlignment.Center
+        };
+
+        var rescanBtn = new WpfButton
+        {
+            Style = (Style)FindResource("FlatButtonStyle"),
+            Content = "Verificar novamente",
+            FontSize = 11,
+            Padding = new Thickness(10, 5, 10, 5),
+            Margin = new Thickness(0, 0, 6, 0)
+        };
+        rescanBtn.Click += (_, _) =>
+        {
+            _launcher.GetTools(forceRefresh: true);
+            RefreshChatView();
+            ShowToast("Ferramentas verificadas novamente.", ToastKind.Info);
+        };
+        actions.Children.Add(rescanBtn);
+
+        var toolsBtn = new WpfButton
+        {
+            Style = (Style)FindResource("GhostButtonStyle"),
+            Content = "Ver ferramentas",
+            FontSize = 11,
+            Padding = new Thickness(10, 5, 10, 5)
+        };
+        toolsBtn.Click += (_, _) => SelectTab(2, refreshNow: true);
+        actions.Children.Add(toolsBtn);
+
+        stack.Children.Add(actions);
+        card.Child = stack;
+        return card;
+    }
+
+    private UIElement BuildChatStarterEmptyState(
+        ProviderKind activeProv,
+        BrandKind activeBrand,
+        BrandProfile activeProfile,
+        MediaColor readableBrand,
+        MediaColor brandColor,
+        bool isDark)
+    {
+        var proj = GetSelectedProject();
+        var empty = new StackPanel
+        {
+            HorizontalAlignment = WpfHorizontalAlignment.Center,
+            Margin = new Thickness(0, 4, 0, 2)
+        };
+
+        var mascot = new MascotView
+        {
+            Provider = activeProv,
+            Brand = activeBrand,
+            AgentState = AgentState.Ready,
+            Animate = true,
+            ShowStatusDot = false,
+            Width = 24,
+            Height = 20,
+            HorizontalAlignment = WpfHorizontalAlignment.Center,
+            Margin = new Thickness(0, 0, 0, 3)
+        };
+        mascot.ApplyTheme(isDark, ActiveTheme.AccentColor);
+        empty.Children.Add(mascot);
+
+        empty.Children.Add(new TextBlock
+        {
+            Text = activeProfile.DisplayName,
+            HorizontalAlignment = WpfHorizontalAlignment.Center,
+            FontSize = 12.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = CreateFrozenBrush(readableBrand),
+            Margin = new Thickness(0, 0, 0, 2)
+        });
+
+        empty.Children.Add(new TextBlock
+        {
+            Text = $"Executa localmente em {proj.Name}",
+            HorizontalAlignment = WpfHorizontalAlignment.Center,
+            FontSize = 11,
+            Foreground = (MediaBrush)FindResource("TextMutedBrush"),
+            Margin = new Thickness(0, 0, 0, 7)
+        });
+
+        var startersWrap = new WrapPanel
+        {
+            HorizontalAlignment = WpfHorizontalAlignment.Center,
+            MaxWidth = 340
+        };
+
+        var suggestions = new[]
+        {
+            ("Resumir projeto", "Resuma a estrutura e os arquivos principais deste projeto."),
+            ("Revisar git", "Analise as alterações atuais no git e aponte possíveis problemas."),
+            ("Explicar erro", "Me ajude a diagnosticar o erro mais recente neste projeto: ")
+        };
+
+        foreach (var (label, promptText) in suggestions)
+        {
+            var chip = new WpfButton
+            {
+                Style = (Style)FindResource("FlatButtonStyle"),
+                Content = label,
+                FontSize = 11,
+                Padding = new Thickness(9, 4, 9, 4),
+                Margin = new Thickness(3, 0, 3, 4),
+                BorderBrush = CreateFrozenBrush(MediaColor.FromArgb(isDark ? (byte)0x44 : (byte)0x30, brandColor.R, brandColor.G, brandColor.B))
+            };
+            chip.Click += (_, _) =>
+            {
+                ChatInputBox.Text = promptText;
+                ChatInputBox.CaretIndex = promptText.Length;
+                ChatInputBox.Focus();
+            };
+            startersWrap.Children.Add(chip);
+        }
+
+        empty.Children.Add(startersWrap);
+        return empty;
     }
 
     private void RefreshToolsView(bool allowAsyncRefresh = false)
@@ -908,103 +1546,242 @@ public partial class FlyoutWindow : Window
         IdeLaunchersPanel.Children.Clear();
         ProjectsListPanel.Children.Clear();
 
-        foreach (var t in clis) CliLaunchersPanel.Children.Add(BuildToolChip(t));
-        foreach (var t in apps) AppLaunchersPanel.Children.Add(BuildToolChip(t));
-        foreach (var t in ides) IdeLaunchersPanel.Children.Add(BuildToolChip(t));
-
         var activeProj = GetSelectedProject();
-        foreach (var p in _sessions.GetProjects())
+        foreach (var t in clis) CliLaunchersPanel.Children.Add(BuildToolChip(t, activeProj.Name));
+        foreach (var t in apps) AppLaunchersPanel.Children.Add(BuildToolChip(t, activeProj.Name));
+        foreach (var t in ides) IdeLaunchersPanel.Children.Add(BuildToolChip(t, activeProj.Name));
+
+        var projects = _sessions.GetProjects();
+        if (projects.Count == 0)
+        {
+            ProjectsListPanel.Children.Add(new TextBlock
+            {
+                Text = "Nenhuma pasta de projeto adicionada ainda. Clique em \"+ Pasta\" para vincular seu workspace.",
+                FontSize = 11.5,
+                Foreground = (MediaBrush)FindResource("TextMutedBrush"),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(2, 4, 2, 6)
+            });
+            return;
+        }
+
+        foreach (var p in projects)
         {
             bool isCurrent = string.Equals(p.Path, activeProj.Path, StringComparison.OrdinalIgnoreCase);
-            var row = new Border
-            {
-                CornerRadius = _theme.Current.ControlCornerRadius,
-                Background = isCurrent
-                    ? (System.Windows.Media.Brush)FindResource("FlyoutElevatedBrush")
-                    : System.Windows.Media.Brushes.Transparent,
-                BorderBrush = isCurrent
-                    ? (System.Windows.Media.Brush)FindResource("FlyoutBorderBrush")
-                    : System.Windows.Media.Brushes.Transparent,
-                BorderThickness = new Thickness(1),
-                Padding = new Thickness(10, 7, 10, 7),
-                Margin = new Thickness(0, 0, 0, 4),
-                Cursor = System.Windows.Input.Cursors.Hand,
-                ToolTip = p.Path
-            };
-
-            var dock = new DockPanel();
-            if (p.IsOpenNow || isCurrent)
-            {
-                var rightTag = new TextBlock
-                {
-                    Text = p.IsOpenNow ? "Aberto" : "Ativo",
-                    FontSize = 10.5,
-                    FontWeight = p.IsOpenNow ? FontWeights.SemiBold : FontWeights.Normal,
-                    Foreground = p.IsOpenNow
-                        ? new SolidColorBrush(MediaColor.FromRgb(0x3B, 0xC9, 0x83))
-                        : (System.Windows.Media.Brush)FindResource("AccentTextBrush"),
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                DockPanel.SetDock(rightTag, Dock.Right);
-                dock.Children.Add(rightTag);
-            }
-
-            dock.Children.Add(new TextBlock
-            {
-                Text = p.DisplayName,
-                FontSize = 12,
-                FontWeight = (p.IsOpenNow || isCurrent) ? FontWeights.SemiBold : FontWeights.Normal,
-                Foreground = (System.Windows.Media.Brush)FindResource("TextPrimaryBrush"),
-                VerticalAlignment = VerticalAlignment.Center
-            });
-
-            row.Child = dock;
-            row.MouseLeftButtonUp += (_, _) =>
-            {
-                _sessions.SetActiveProject(p.Path);
-                RefreshProjectPicker();
-                RefreshToolsView(allowAsyncRefresh: false);
-                UpdateChatPlaceholder();
-            };
-            ProjectsListPanel.Children.Add(row);
+            ProjectsListPanel.Children.Add(BuildProjectRow(p, isCurrent));
         }
     }
 
-    private UIElement BuildToolChip(DetectedTool tool)
+    private UIElement BuildProjectRow(ProjectWorkspace p, bool isCurrent)
     {
-        var btn = new System.Windows.Controls.Button
+        var rowBtn = new WpfButton
         {
-            Style = (Style)FindResource("FlatButtonStyle"),
-            Margin = new Thickness(0, 0, 6, 6),
-            Padding = new Thickness(10, 6, 10, 6),
-            ToolTip = tool.IsRunning ? "Aberto — clicar para focar" : "Abrir"
+            Style = (Style)FindResource("InteractiveRowButtonStyle"),
+            Background = isCurrent ? (MediaBrush)FindResource("FlyoutElevatedBrush") : MediaBrushes.Transparent,
+            BorderBrush = isCurrent ? (MediaBrush)FindResource("FlyoutBorderBrush") : MediaBrushes.Transparent,
+            Padding = new Thickness(9, 6, 7, 6),
+            Margin = new Thickness(0, 0, 0, 4),
+            ToolTip = p.Path
         };
+        AutomationProperties.SetName(rowBtn, $"Projeto {p.Name}{(p.IsOpenNow ? ", aberto agora" : isCurrent ? ", ativo" : "")}");
 
-        var stack = new StackPanel { Orientation = Orientation.Horizontal };
-        if (tool.IsRunning)
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var infoStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        infoStack.Children.Add(new TextBlock
         {
-            stack.Children.Add(new Ellipse
+            Text = p.Name,
+            FontSize = 12,
+            FontWeight = (p.IsOpenNow || isCurrent) ? FontWeights.SemiBold : FontWeights.Normal,
+            Foreground = (MediaBrush)FindResource("TextPrimaryBrush"),
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        infoStack.Children.Add(new TextBlock
+        {
+            Text = ShortenFolderPath(p.Path),
+            FontSize = 10.5,
+            Foreground = (MediaBrush)FindResource("TextMutedBrush"),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(0, 1, 8, 0)
+        });
+        Grid.SetColumn(infoStack, 0);
+        grid.Children.Add(infoStack);
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+        if (p.IsOpenNow || isCurrent)
+        {
+            actions.Children.Add(new Border
             {
-                Width = 6.5,
-                Height = 6.5,
-                Margin = new Thickness(0, 0, 6, 0),
+                CornerRadius = new CornerRadius(ActiveTheme.IsWindows11 ? 4 : 2),
+                Background = p.IsOpenNow
+                    ? (MediaBrush)FindResource("SuccessSubtleBrush")
+                    : (MediaBrush)FindResource("AccentSubtleBrush"),
+                Padding = new Thickness(6, 1.5, 6, 1.5),
+                Margin = new Thickness(0, 0, 4, 0),
                 VerticalAlignment = VerticalAlignment.Center,
-                Fill = new SolidColorBrush(MediaColor.FromRgb(0x3B, 0xC9, 0x83))
+                Child = new TextBlock
+                {
+                    Text = p.IsOpenNow ? "Aberto" : "Ativo",
+                    FontSize = 10,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = p.IsOpenNow
+                        ? (MediaBrush)FindResource("SuccessAccentBrush")
+                        : (MediaBrush)FindResource("AccentTextBrush")
+                }
             });
         }
+
+        var openFolderBtn = new WpfButton
+        {
+            Style = (Style)FindResource("GhostButtonStyle"),
+            Padding = new Thickness(6, 4, 6, 4),
+            ToolTip = "Abrir pasta no Explorador",
+            Content = new WpfPath
+            {
+                Data = Geometry.Parse("M 1,3 L 1,10.5 L 11.5,10.5 L 11.5,4.2 L 6,4.2 L 4.8,3 Z"),
+                Stroke = (MediaBrush)FindResource("TextSecondaryBrush"),
+                StrokeThickness = 1.2,
+                StrokeLineJoin = PenLineJoin.Round,
+                Fill = MediaBrushes.Transparent
+            }
+        };
+        AutomationProperties.SetName(openFolderBtn, $"Abrir pasta {p.Name} no Explorador");
+        openFolderBtn.Click += (_, e) =>
+        {
+            e.Handled = true;
+            try
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{p.Path}\"") { UseShellExecute = true });
+                HideFlyout();
+            }
+            catch
+            {
+                ShowToast($"Não foi possível abrir a pasta {p.Name}.", ToastKind.Error);
+            }
+        };
+        actions.Children.Add(openFolderBtn);
+
+        if (p.IsPinned)
+        {
+            var removeBtn = new WpfButton
+            {
+                Style = (Style)FindResource("GhostButtonStyle"),
+                Padding = new Thickness(6, 4, 6, 4),
+                Margin = new Thickness(2, 0, 0, 0),
+                ToolTip = "Desafixar projeto",
+                Content = new WpfPath
+                {
+                    Data = Geometry.Parse("M 1.5,1.5 L 7.5,7.5 M 7.5,1.5 L 1.5,7.5"),
+                    Stroke = (MediaBrush)FindResource("TextMutedBrush"),
+                    StrokeThickness = 1.25,
+                    StrokeStartLineCap = PenLineCap.Round
+                }
+            };
+            AutomationProperties.SetName(removeBtn, $"Remover projeto fixado {p.Name}");
+            removeBtn.Click += (_, e) =>
+            {
+                e.Handled = true;
+                var removed = _sessions.RemoveSavedProject(p.Path);
+                RefreshProjectPicker();
+                RefreshToolsView(allowAsyncRefresh: false);
+                if (removed is not null)
+                {
+                    ShowToast($"Projeto \"{removed.Name}\" removido.", ToastKind.Info, "Desfazer", () =>
+                    {
+                        _sessions.AddOrPinProject(removed.Path);
+                        RefreshProjectPicker();
+                        RefreshToolsView(allowAsyncRefresh: false);
+                    });
+                }
+            };
+            actions.Children.Add(removeBtn);
+        }
+
+        Grid.SetColumn(actions, 1);
+        grid.Children.Add(actions);
+
+        rowBtn.Content = grid;
+        rowBtn.Click += (_, _) =>
+        {
+            _sessions.SetActiveProject(p.Path);
+            RefreshProjectPicker();
+            RefreshToolsView(allowAsyncRefresh: false);
+            UpdateChatPlaceholder();
+            ShowToast($"Pasta ativa alterada para \"{p.Name}\".", ToastKind.Info);
+        };
+
+        return rowBtn;
+    }
+
+    private UIElement BuildToolChip(DetectedTool tool, string activeProjectName)
+    {
+        var brand = tool.EffectiveBrand;
+        var isDark = ActiveTheme.IsDark;
+        var brandColor = ThemeService.GetBrandColor(brand, isDark);
+
+        var btn = new WpfButton
+        {
+            Style = (Style)FindResource("ChipButtonStyle"),
+            ToolTip = tool.IsRunning
+                ? $"{tool.Name} em execução — clique para focar a janela"
+                : $"Abrir {tool.Name} em \"{activeProjectName}\""
+        };
+        AutomationProperties.SetName(btn, tool.IsRunning ? $"{tool.Name} (aberto, focar)" : $"Abrir {tool.Name}");
+
+        if (tool.IsRunning)
+        {
+            btn.BorderBrush = CreateFrozenBrush(MediaColor.FromArgb(isDark ? (byte)0x76 : (byte)0x60, brandColor.R, brandColor.G, brandColor.B));
+            btn.Background = CreateFrozenBrush(BlendColor(ActiveTheme.FlyoutControl, brandColor, isDark ? 0.11 : 0.06));
+        }
+
+        var stack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+        var icon = new MascotView
+        {
+            Provider = tool.Provider,
+            Brand = brand,
+            Animate = false,
+            ShowStatusDot = false,
+            Width = 16,
+            Height = 14,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 6, 0)
+        };
+        icon.ApplyTheme(isDark, ActiveTheme.AccentColor);
+        stack.Children.Add(icon);
+
         stack.Children.Add(new TextBlock
         {
             Text = tool.Name,
             FontSize = 11.5,
-            Foreground = (System.Windows.Media.Brush)FindResource("TextPrimaryBrush")
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = (MediaBrush)FindResource("TextPrimaryBrush")
         });
+
+        if (tool.IsRunning)
+        {
+            stack.Children.Add(new Ellipse
+            {
+                Width = 6,
+                Height = 6,
+                Margin = new Thickness(6, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Fill = (MediaBrush)FindResource("SuccessAccentBrush")
+            });
+        }
 
         btn.Content = stack;
         btn.Click += (_, _) =>
         {
             var proj = GetSelectedProject();
-            _launcher.LaunchTool(tool, proj.Path);
-            HideFlyout();
+            bool ok = _launcher.LaunchTool(tool, proj.Path);
+            if (ok)
+                HideFlyout();
+            else
+                ShowToast($"Não foi possível abrir {tool.Name}. Verifique se o executável ainda existe.", ToastKind.Error);
         };
         return btn;
     }
@@ -1029,23 +1806,78 @@ public partial class FlyoutWindow : Window
         }
 
         var installedHooks = _hooks.GetHookStatuses(_launcher);
-        HooksSection.Visibility = installedHooks.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        HooksSection.Visibility = Visibility.Visible;
         HooksListPanel.Children.Clear();
+
+        if (installedHooks.Count == 0)
+        {
+            var bridgeCard = new Border
+            {
+                CornerRadius = ActiveTheme.ControlCornerRadius,
+                Background = (MediaBrush)FindResource("FlyoutElevatedBrush"),
+                BorderBrush = (MediaBrush)FindResource("FlyoutBorderBrush"),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 8, 10, 8)
+            };
+            var dock = new DockPanel();
+            var copySnippetBtn = new WpfButton
+            {
+                Style = (Style)FindResource("FlatButtonStyle"),
+                Content = "Copiar comando",
+                FontSize = 11,
+                Padding = new Thickness(9, 4, 9, 4),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            copySnippetBtn.Click += (_, _) =>
+            {
+                try
+                {
+                    WpfClipboard.SetText(_hooks.GetGenericWebhookSnippet(_settings.Current.BridgePort));
+                    ShowToast("Comando PowerShell copiado para a área de transferência.", ToastKind.Success);
+                }
+                catch
+                {
+                    ShowToast("Não foi possível copiar o comando.", ToastKind.Error);
+                }
+            };
+            DockPanel.SetDock(copySnippetBtn, Dock.Right);
+            dock.Children.Add(copySnippetBtn);
+
+            var txt = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+            txt.Children.Add(new TextBlock
+            {
+                Text = "Ponte HTTP local ativa",
+                FontSize = 12,
+                FontWeight = FontWeights.Medium,
+                Foreground = (MediaBrush)FindResource("TextPrimaryBrush")
+            });
+            txt.Children.Add(new TextBlock
+            {
+                Text = $"127.0.0.1:{_settings.Current.BridgePort}/event",
+                FontSize = 10.5,
+                Foreground = (MediaBrush)FindResource("TextMutedBrush")
+            });
+            dock.Children.Add(txt);
+
+            bridgeCard.Child = dock;
+            HooksListPanel.Children.Add(bridgeCard);
+            return;
+        }
 
         foreach (var h in installedHooks)
         {
             var row = new Border
             {
-                CornerRadius = _theme.Current.ControlCornerRadius,
-                Background = (System.Windows.Media.Brush)FindResource("FlyoutElevatedBrush"),
-                BorderBrush = (System.Windows.Media.Brush)FindResource("FlyoutBorderBrush"),
+                CornerRadius = ActiveTheme.ControlCornerRadius,
+                Background = (MediaBrush)FindResource("FlyoutElevatedBrush"),
+                BorderBrush = (MediaBrush)FindResource("FlyoutBorderBrush"),
                 BorderThickness = new Thickness(1),
                 Padding = new Thickness(10, 7, 10, 7),
                 Margin = new Thickness(0, 0, 0, 6)
             };
 
             var dock = new DockPanel();
-            var btn = new System.Windows.Controls.Button
+            var btn = new WpfButton
             {
                 Style = (Style)FindResource(h.IsInstalled ? "GhostButtonStyle" : "FlatButtonStyle"),
                 Content = h.IsInstalled ? "Desconectar" : "Conectar",
@@ -1053,37 +1885,135 @@ public partial class FlyoutWindow : Window
                 Padding = new Thickness(10, 4, 10, 4),
                 VerticalAlignment = VerticalAlignment.Center
             };
+            AutomationProperties.SetName(btn, $"{(h.IsInstalled ? "Desconectar" : "Conectar")} hooks de {h.DisplayName}");
             btn.Click += (_, _) =>
             {
-                _ = h.IsInstalled ? _hooks.UninstallHook(h.Provider) : _hooks.InstallHook(h.Provider);
+                var (ok, msg) = h.IsInstalled
+                    ? _hooks.UninstallHook(h.Provider)
+                    : _hooks.InstallHook(h.Provider);
                 RefreshSettingsView();
+                UpdateSettingsHookIndicator();
+                ShowToast(msg, ok ? ToastKind.Success : ToastKind.Error);
             };
             DockPanel.SetDock(btn, Dock.Right);
             dock.Children.Add(btn);
 
-            var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            titleRow.Children.Add(new Ellipse
+            var leftGrid = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var hookIcon = new MascotView
             {
-                Width = 6.5,
-                Height = 6.5,
-                Margin = new Thickness(0, 0, 8, 0),
-                Fill = new SolidColorBrush(h.IsInstalled
-                    ? MediaColor.FromRgb(0x3B, 0xC9, 0x83)
-                    : ThemeService.GetProviderColor(h.Provider, _theme.Current.IsDark))
-            });
-            titleRow.Children.Add(new TextBlock
+                Provider = h.Provider,
+                Brand = h.Brand,
+                Animate = false,
+                ShowStatusDot = false,
+                Width = 18,
+                Height = 15,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 8, 0)
+            };
+            hookIcon.ApplyTheme(ActiveTheme.IsDark, ActiveTheme.AccentColor);
+            leftGrid.Children.Add(hookIcon);
+
+            var nameStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            nameStack.Children.Add(new TextBlock
             {
                 Text = h.DisplayName,
                 FontSize = 12,
                 FontWeight = FontWeights.Medium,
-                Foreground = (System.Windows.Media.Brush)FindResource("TextPrimaryBrush")
+                Foreground = (MediaBrush)FindResource("TextPrimaryBrush")
             });
 
-            dock.Children.Add(titleRow);
+            var statusLine = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 1, 0, 0) };
+            statusLine.Children.Add(new Ellipse
+            {
+                Width = 5.5,
+                Height = 5.5,
+                Margin = new Thickness(0, 0, 5, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Fill = h.IsInstalled
+                    ? (MediaBrush)FindResource("SuccessAccentBrush")
+                    : (MediaBrush)FindResource("TextMutedBrush")
+            });
+            statusLine.Children.Add(new TextBlock
+            {
+                Text = h.IsInstalled ? "Conectado" : "Desconectado",
+                FontSize = 10.5,
+                Foreground = h.IsInstalled
+                    ? (MediaBrush)FindResource("SuccessAccentBrush")
+                    : (MediaBrush)FindResource("TextMutedBrush"),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            nameStack.Children.Add(statusLine);
+
+            leftGrid.Children.Add(nameStack);
+            dock.Children.Add(leftGrid);
             row.Child = dock;
             HooksListPanel.Children.Add(row);
         }
     }
+
+    private void ShowToast(string message, ToastKind kind, string? actionLabel = null, Action? action = null, bool autoHide = true)
+    {
+        _toastTimer.Stop();
+        _toastAction = action;
+        ToastMessageText.Text = message;
+
+        ToastStatusDot.Fill = kind switch
+        {
+            ToastKind.Error => (MediaBrush)FindResource("ErrorAccentBrush"),
+            ToastKind.Info => (MediaBrush)FindResource("AccentBrush"),
+            _ => (MediaBrush)FindResource("SuccessAccentBrush")
+        };
+
+        InlineToastBorder.Background = kind switch
+        {
+            ToastKind.Error => (MediaBrush)FindResource("ErrorSubtleBrush"),
+            ToastKind.Success => (MediaBrush)FindResource("SuccessSubtleBrush"),
+            _ => (MediaBrush)FindResource("FlyoutElevatedBrush")
+        };
+
+        InlineToastBorder.BorderBrush = kind switch
+        {
+            ToastKind.Error => (MediaBrush)FindResource("ErrorAccentBrush"),
+            ToastKind.Success => (MediaBrush)FindResource("SuccessAccentBrush"),
+            _ => (MediaBrush)FindResource("FlyoutBorderBrush")
+        };
+
+        if (!string.IsNullOrWhiteSpace(actionLabel) && action is not null)
+        {
+            ToastActionBtn.Content = actionLabel;
+            ToastActionBtn.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            ToastActionBtn.Visibility = Visibility.Collapsed;
+        }
+
+        InlineToastBorder.Visibility = Visibility.Visible;
+        if (_isOpen)
+            UpdateAdaptiveSizeAndPosition();
+
+        if (autoHide)
+            _toastTimer.Start();
+    }
+
+    private void HideToast()
+    {
+        _toastTimer.Stop();
+        _toastAction = null;
+        if (InlineToastBorder.Visibility == Visibility.Collapsed) return;
+        InlineToastBorder.Visibility = Visibility.Collapsed;
+        if (_isOpen)
+            UpdateAdaptiveSizeAndPosition();
+    }
+
+    private void OnToastActionClick(object sender, RoutedEventArgs e)
+    {
+        var act = _toastAction;
+        HideToast();
+        act?.Invoke();
+    }
+
+    private void OnToastDismissClick(object sender, RoutedEventArgs e) => HideToast();
 
     private ProjectWorkspace GetSelectedProject()
     {
@@ -1099,14 +2029,18 @@ public partial class FlyoutWindow : Window
     private void UpdateVisibleTab(bool refreshNow = true)
     {
         if (ChatView is null) return;
+
+        MainNavBar.Visibility = _settingsOpen ? Visibility.Collapsed : Visibility.Visible;
+        SettingsHeaderBar.Visibility = _settingsOpen ? Visibility.Visible : Visibility.Collapsed;
+
         SettingsView.Visibility = _settingsOpen ? Visibility.Visible : Visibility.Collapsed;
         AgentsView.Visibility = !_settingsOpen && TabAgents.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         ChatView.Visibility = !_settingsOpen && TabChat.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         ToolsView.Visibility = !_settingsOpen && TabTools.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
 
         SettingsToggleBtn.Background = _settingsOpen
-            ? (System.Windows.Media.Brush)FindResource("FlyoutControlHoverBrush")
-            : System.Windows.Media.Brushes.Transparent;
+            ? (MediaBrush)FindResource("FlyoutControlHoverBrush")
+            : MediaBrushes.Transparent;
 
         if (refreshNow)
         {
@@ -1119,35 +2053,33 @@ public partial class FlyoutWindow : Window
             ChatInputBox.Focus();
     }
 
+    private void CloseSettingsToLastTab()
+    {
+        SelectTab(_lastMainTabIndex, refreshNow: true);
+    }
+
     private void OnNavTabChecked(object sender, RoutedEventArgs e)
     {
         if (_suppressSelectionEvents) return;
         _settingsOpen = false;
+        _lastMainTabIndex = TabAgents.IsChecked == true ? 0 : (TabChat.IsChecked == true ? 1 : 2);
         UpdateVisibleTab(refreshNow: true);
     }
 
     private void OnToggleSettingsClick(object sender, RoutedEventArgs e)
     {
-        _settingsOpen = !_settingsOpen;
-        _suppressSelectionEvents = true;
-        try
-        {
-            if (_settingsOpen)
-            {
-                TabAgents.IsChecked = false;
-                TabChat.IsChecked = false;
-                TabTools.IsChecked = false;
-            }
-            else if (TabAgents.IsChecked != true && TabChat.IsChecked != true && TabTools.IsChecked != true)
-            {
-                TabAgents.IsChecked = true;
-            }
-        }
-        finally
-        {
-            _suppressSelectionEvents = false;
-        }
-        UpdateVisibleTab(refreshNow: true);
+        if (_settingsOpen)
+            CloseSettingsToLastTab();
+        else
+            SelectTab(3, refreshNow: true);
+    }
+
+    private void OnSettingsBackClick(object sender, RoutedEventArgs e) => CloseSettingsToLastTab();
+
+    private void OnRealignClick(object sender, RoutedEventArgs e)
+    {
+        RealignRequested?.Invoke();
+        ShowToast("Posição da Ilha atualizada na barra de tarefas.", ToastKind.Info);
     }
 
     private void OnCloseClick(object sender, RoutedEventArgs e) => HideFlyout();
@@ -1163,11 +2095,12 @@ public partial class FlyoutWindow : Window
                 _activeThread.ProjectPath = proj.Path;
                 _activeThread.ProjectName = proj.Name;
             }
+            UpdateComposerProjectHint();
             if (ToolsView.Visibility == Visibility.Visible)
                 RefreshToolsView(allowAsyncRefresh: false);
             if (ChatView.Visibility == Visibility.Visible)
             {
-                RenderChatMessages();
+                RenderChatMessages(forceFullRebuild: true);
                 UpdateChatPlaceholder();
             }
         }
@@ -1187,10 +2120,13 @@ public partial class FlyoutWindow : Window
             if (dlg.ShowDialog() == Forms.DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPath))
             {
                 _sessions.AddOrPinProject(dlg.SelectedPath);
+                var folderName = System.IO.Path.GetFileName(dlg.SelectedPath.TrimEnd('\\', '/'));
+                if (string.IsNullOrWhiteSpace(folderName)) folderName = dlg.SelectedPath;
                 RefreshProjectPicker();
                 if (ToolsView.Visibility == Visibility.Visible)
                     RefreshToolsView(allowAsyncRefresh: false);
                 UpdateChatPlaceholder();
+                ShowToast($"Pasta \"{folderName}\" adicionada e ativada.", ToastKind.Success);
             }
         }
         finally
@@ -1210,26 +2146,44 @@ public partial class FlyoutWindow : Window
         }
     }
 
-    private void OnNewThreadClick(object sender, RoutedEventArgs e)
+    private void OnNewThreadClick(object sender, RoutedEventArgs e) => CreateNewThreadIfNeeded();
+
+    private void CreateNewThreadIfNeeded()
     {
+        if (_activeThread is not null && _activeThread.Messages.Count == 0)
+        {
+            ChatInputBox.Focus();
+            return;
+        }
         var proj = GetSelectedProject();
         var prov = _activeThread?.Provider ?? _settings.Current.DefaultChatProvider;
         _activeThread = _chat.CreateThread(prov, proj.Path, proj.Name);
         RefreshChatView();
+        ChatInputBox.Focus();
     }
 
     private void OnDeleteThreadClick(object sender, RoutedEventArgs e)
     {
         if (_activeThread is null) return;
-        _chat.DeleteThread(_activeThread.Id);
+        var deleted = _chat.DeleteThread(_activeThread.Id);
         _activeThread = null;
         RefreshChatView();
+
+        if (deleted is not null && deleted.Messages.Count > 0)
+        {
+            ShowToast($"Conversa \"{deleted.Title}\" excluída.", ToastKind.Info, "Desfazer", () =>
+            {
+                _chat.RestoreThread(deleted);
+                _activeThread = deleted;
+                RefreshChatView();
+            });
+        }
     }
 
     private void OnDynamicChatProviderChecked(object sender, RoutedEventArgs e)
     {
         if (_suppressSelectionEvents || _activeThread is null) return;
-        if (sender is System.Windows.Controls.RadioButton rb && rb.Tag is ProviderKind next)
+        if (sender is WpfRadioButton rb && rb.Tag is ProviderKind next)
         {
             if (_activeThread.Provider != next)
             {
@@ -1237,34 +2191,69 @@ public partial class FlyoutWindow : Window
                 _activeThread.ProviderSessionId = null;
             }
             _settings.Update(s => s.DefaultChatProvider = next);
-            UpdateChatPlaceholder();
-            RenderChatMessages();
+            RefreshChatView();
+            ChatInputBox.Focus();
         }
     }
 
-    private void UpdateChatPlaceholder()
+    private void UpdateChatPlaceholder(bool? hasInstalledCli = null)
     {
         if (ChatPlaceholderText is null) return;
-        var prov = _activeThread?.Provider ?? ProviderKind.Claude;
-        bool hasMemory = !string.IsNullOrWhiteSpace(_activeThread?.ProviderSessionId);
-        ChatPlaceholderText.Text = hasMemory
-            ? $"Continuar conversa com {prov}..."
-            : $"Pergunte ao {prov}...";
+        bool hasCli = hasInstalledCli ?? _launcher.GetInstalledChatProviders().Count > 0;
+        if (!hasCli)
+        {
+            ChatPlaceholderText.Text = "Nenhum CLI instalado no PATH...";
+        }
+        else
+        {
+            var prov = _activeThread?.Provider ?? ProviderKind.Claude;
+            var profile = BrandCatalog.Get(BrandCatalog.FromCliProvider(prov));
+            bool hasMemory = !string.IsNullOrWhiteSpace(_activeThread?.ProviderSessionId);
+            ChatPlaceholderText.Text = hasMemory
+                ? $"Continuar conversa com {profile.ShortName}..."
+                : $"Pergunte ao {profile.ShortName}...";
+        }
         ChatPlaceholderText.Visibility = string.IsNullOrEmpty(ChatInputBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void UpdateComposerProjectHint()
+    {
+        if (ComposerProjectHint is null) return;
+        var proj = GetSelectedProject();
+        ComposerProjectHint.Text = $"pasta: {proj.Name}";
+    }
+
+    private void OnChatInputFocusChanged(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (ChatInputBorder is null) return;
+        if (ChatInputBox.IsKeyboardFocused)
+        {
+            var prov = _activeThread?.Provider ?? ProviderKind.Claude;
+            var brandColor = ThemeService.GetBrandColor(BrandCatalog.FromCliProvider(prov), ActiveTheme.IsDark);
+            ChatInputBorder.BorderBrush = CreateFrozenBrush(brandColor);
+        }
+        else
+        {
+            ChatInputBorder.BorderBrush = (MediaBrush)FindResource("FlyoutBorderBrush");
+        }
     }
 
     private void OnChatInputTextChanged(object sender, TextChangedEventArgs e)
     {
         if (ChatPlaceholderText is not null)
             ChatPlaceholderText.Visibility = string.IsNullOrEmpty(ChatInputBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+        UpdateSendButtonState();
     }
 
     private void OnOpenActiveProviderClick(object sender, RoutedEventArgs e)
     {
         var prov = _activeThread?.Provider ?? ProviderKind.Claude;
         var proj = GetSelectedProject();
-        _launcher.LaunchInteractiveCli(prov, proj.Path);
-        HideFlyout();
+        bool ok = _launcher.LaunchInteractiveCli(prov, proj.Path);
+        if (ok)
+            HideFlyout();
+        else
+            ShowToast("Não foi possível abrir o CLI no terminal.", ToastKind.Error);
     }
 
     private void OnChatInputKeyDown(object sender, KeyEventArgs e)
@@ -1290,14 +2279,25 @@ public partial class FlyoutWindow : Window
     {
         var text = ChatInputBox.Text?.Trim();
         if (string.IsNullOrWhiteSpace(text)) return;
+        ChatInputBox.Text = string.Empty;
+        await SendPromptTextAsync(text);
+    }
+
+    private async Task SendPromptTextAsync(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        if (_launcher.GetInstalledChatProviders().Count == 0)
+        {
+            ShowToast("Nenhum CLI de IA instalado no PATH.", ToastKind.Error);
+            return;
+        }
 
         var proj = GetSelectedProject();
         _activeThread ??= _chat.CreateThread(_settings.Current.DefaultChatProvider, proj.Path, proj.Name);
         _activeThread.ProjectPath = proj.Path;
         _activeThread.ProjectName = proj.Name;
 
-        ChatInputBox.Text = string.Empty;
-        await _chat.SendMessageAsync(_activeThread, text, () => Dispatcher.BeginInvoke(RenderChatMessages));
+        await _chat.SendMessageAsync(_activeThread, text, () => Dispatcher.BeginInvoke(() => RenderChatMessages(forceFullRebuild: false)));
     }
 
     private void OnSettingComboChanged(object sender, SelectionChangedEventArgs e)
@@ -1327,7 +2327,23 @@ public partial class FlyoutWindow : Window
         });
     }
 
-    private static void SelectComboByTag(System.Windows.Controls.ComboBox combo, string tag)
+    private static string ShortenFolderPath(string fullPath)
+    {
+        if (string.IsNullOrWhiteSpace(fullPath)) return string.Empty;
+        try
+        {
+            var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrWhiteSpace(userProfile) && fullPath.StartsWith(userProfile, StringComparison.OrdinalIgnoreCase))
+            {
+                var rel = fullPath[userProfile.Length..].TrimStart('\\', '/');
+                return string.IsNullOrWhiteSpace(rel) ? "~" : $"~\\{rel}";
+            }
+        }
+        catch { }
+        return fullPath;
+    }
+
+    private static void SelectComboByTag(WpfComboBox combo, string tag)
     {
         foreach (var item in combo.Items)
         {
@@ -1337,5 +2353,20 @@ public partial class FlyoutWindow : Window
                 return;
             }
         }
+    }
+
+    private static SolidColorBrush CreateFrozenBrush(MediaColor color)
+    {
+        var b = new SolidColorBrush(color);
+        b.Freeze();
+        return b;
+    }
+
+    private static MediaColor BlendColor(MediaColor a, MediaColor b, double ratio)
+    {
+        byte r = (byte)Math.Clamp(a.R + (b.R - a.R) * ratio, 0, 255);
+        byte g = (byte)Math.Clamp(a.G + (b.G - a.G) * ratio, 0, 255);
+        byte bl = (byte)Math.Clamp(a.B + (b.B - a.B) * ratio, 0, 255);
+        return MediaColor.FromRgb(r, g, bl);
     }
 }

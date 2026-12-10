@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -8,8 +10,10 @@ using System.Windows.Threading;
 using TaskbarAgent.Models;
 using TaskbarAgent.Native;
 using TaskbarAgent.Services;
+using ContextMenu = System.Windows.Controls.ContextMenu;
 using MediaColor = System.Windows.Media.Color;
 using MediaPoint = System.Windows.Point;
+using MenuItem = System.Windows.Controls.MenuItem;
 using MouseEventArgs = System.Windows.Input.MouseEventArgs;
 
 namespace TaskbarAgent.Windows;
@@ -60,11 +64,13 @@ public partial class IslandWindow : Window
     private MediaPoint _dragStartScreenPx;
     private double _dragStartOffsetX;
     private double _dragStartOffsetY;
+    private bool _dragMoved;
 
     public event Action? IslandClicked;
     public event Action? IslandHoverTriggered;
     public event Action? IslandHoverExited;
     public event Action? ContextMenuRequested;
+    public event Action? QuickChatRequested;
 
     public TaskbarGeometry CurrentGeometry => _currentGeometry;
     public Rect CurrentIslandRectDip => _targetBoundsDip.Width > 0 ? _targetBoundsDip : new Rect(Left, Top, ActualWidth > 0 ? ActualWidth : Width, ActualHeight > 0 ? ActualHeight : Height);
@@ -148,8 +154,10 @@ public partial class IslandWindow : Window
         PreviewMouseLeftButtonDown += OnIslandMouseLeftDown;
         MouseMove += OnIslandMouseMove;
         PreviewMouseLeftButtonUp += OnIslandMouseLeftUp;
+        LostMouseCapture += (_, _) => FinishManualDrag(saveIfMoved: true);
+        Deactivated += (_, _) => FinishManualDrag(saveIfMoved: true);
         PreviewMouseRightButtonDown += (_, _) => SuppressHoverTemporarily();
-        MouseRightButtonUp += (_, _) => ContextMenuRequested?.Invoke();
+        MouseRightButtonUp += OnIslandMouseRightUp;
         MouseDown += OnIslandMouseDown;
         MouseWheel += OnIslandMouseWheel;
 
@@ -455,18 +463,23 @@ public partial class IslandWindow : Window
     private void RenderSessionText(AgentSession session, int badgeCount, bool? isWin11Override = null)
     {
         bool isWin11 = isWin11Override ?? _theme.Current.IsWindows11;
+        var brand = session.EffectiveBrand;
+        var profile = BrandCatalog.Get(brand);
 
         HorizontalMascot.Provider = session.Provider;
+        HorizontalMascot.Brand = brand;
         HorizontalMascot.AgentState = session.State;
         HorizontalMascot.BadgeCount = !isWin11 && badgeCount > 1 ? badgeCount : 0;
 
         VerticalMascot.Provider = session.Provider;
+        VerticalMascot.Brand = brand;
         VerticalMascot.AgentState = session.State;
         VerticalMascot.BadgeCount = !isWin11 && badgeCount > 1 ? badgeCount : 0;
 
         bool isCompactIdle = !session.IsActiveWork && !session.IsUrgentAlert && !IsCurrentlyPeeking(session);
 
-        HHeadlineText.Text = string.IsNullOrWhiteSpace(session.Headline) ? session.ShortStateLabel : session.Headline;
+        var headline = string.IsNullOrWhiteSpace(session.Headline) ? session.ShortStateLabel : session.Headline;
+        HHeadlineText.Text = headline;
 
         string detail;
         if (isCompactIdle && session.State == AgentState.Done)
@@ -483,7 +496,7 @@ public partial class IslandWindow : Window
         HDetailText.Visibility = Visibility.Visible;
 
         VStateText.Text = session.ShortStateLabel;
-        VProjectText.Text = string.IsNullOrWhiteSpace(session.ProjectName) ? session.ProviderLabel : session.ProjectName;
+        VProjectText.Text = string.IsNullOrWhiteSpace(session.ProjectName) ? profile.ShortName : session.ProjectName;
 
         bool showCount = badgeCount > 1 && isWin11;
         HCountBadge.Visibility = showCount ? Visibility.Visible : Visibility.Collapsed;
@@ -494,6 +507,12 @@ public partial class IslandWindow : Window
             HCountText.Text = badge;
             VCountText.Text = badge;
         }
+
+        // Rich contextual tooltip & screen-reader name for discoverability of hidden gestures
+        var countHint = badgeCount > 1 ? $" · Role para alternar ({badgeCount})" : string.Empty;
+        var projectLine = string.IsNullOrWhiteSpace(session.ProjectName) ? string.Empty : $"\nProjeto: {session.ProjectName}";
+        IslandSurface.ToolTip = $"{session.SourceName} — {headline}{projectLine}\nClique para abrir{countHint} · Alt+Arraste para mover · Botão direito para menu";
+        AutomationProperties.SetName(this, $"{session.SourceName}: {headline}, {detail}");
     }
 
     private void ApplyOrientationLayout(bool vertical)
@@ -515,19 +534,23 @@ public partial class IslandWindow : Window
     private void UpdateSurfaceAppearance(ShellThemeSnapshot? themeOverride = null)
     {
         var theme = themeOverride ?? _theme.Current;
-        var providerColor = ThemeService.GetProviderColor(_currentSession.Provider, theme.IsDark);
+        var brandColor = ThemeService.GetBrandColor(_currentSession.EffectiveBrand, theme.IsDark);
         bool isWin10 = !theme.IsWindows11;
+
+        var warningColor = theme.IsDark ? MediaColor.FromRgb(0xF5, 0xB0, 0x41) : MediaColor.FromRgb(0xB4, 0x5D, 0x00);
+        var errorColor = theme.IsDark ? MediaColor.FromRgb(0xF2, 0x6B, 0x6B) : MediaColor.FromRgb(0xC4, 0x2B, 0x1C);
+        var doneColor = theme.IsDark ? MediaColor.FromRgb(0x3B, 0xC9, 0x83) : MediaColor.FromRgb(0x0E, 0x7A, 0x45);
 
         var indicatorColor = _currentSession.State switch
         {
-            AgentState.WaitingInput => MediaColor.FromRgb(0xFF, 0xB9, 0x00),
-            AgentState.Error => MediaColor.FromRgb(0xE8, 0x11, 0x23),
-            AgentState.Done => MediaColor.FromRgb(0x16, 0xC6, 0x0C),
-            _ => isWin10 && _currentSession.Provider == ProviderKind.Ide ? theme.AccentColor : providerColor
+            AgentState.WaitingInput => warningColor,
+            AgentState.Error => errorColor,
+            AgentState.Done => doneColor,
+            _ => brandColor
         };
 
         ProgressBar.Background = FrozenBrush(indicatorColor);
-        ProgressTrack.Margin = isWin10 ? new Thickness(0) : new Thickness(8, 0, 8, 0.5);
+        ProgressTrack.Margin = isWin10 ? new Thickness(0) : new Thickness(10, 0, 10, 1);
         ProgressBar.CornerRadius = isWin10 ? new CornerRadius(0) : new CornerRadius(1);
 
         bool isWorking = _currentSession.IsActiveWork;
@@ -541,23 +564,22 @@ public partial class IslandWindow : Window
         if (_isHovered || _isFlyoutOpen)
         {
             IslandSurface.Background = FrozenBrush(theme.IslandHoverBackground);
-            IslandSurface.BorderBrush = isWin10 ? System.Windows.Media.Brushes.Transparent : FrozenBrush(theme.IslandBorder);
+            IslandSurface.BorderBrush = isWin10
+                ? System.Windows.Media.Brushes.Transparent
+                : FrozenBrush(MediaColor.FromArgb(theme.IsDark ? (byte)0x5C : (byte)0x48, brandColor.R, brandColor.G, brandColor.B));
         }
         else if (isAttention)
         {
-            var tintColor = _currentSession.State == AgentState.Error
-                ? MediaColor.FromRgb(0xE8, 0x11, 0x23)
-                : MediaColor.FromRgb(0xFF, 0xB9, 0x00);
             if (opaqueWin10Cover)
             {
-                IslandSurface.Background = FrozenBrush(BlendColor(baseTaskbar, tintColor, theme.IsDark ? 0.24 : 0.18));
+                IslandSurface.Background = FrozenBrush(BlendColor(baseTaskbar, indicatorColor, theme.IsDark ? 0.22 : 0.14));
                 IslandSurface.BorderBrush = System.Windows.Media.Brushes.Transparent;
             }
             else
             {
-                var tintAlpha = theme.IsDark ? (byte)0x26 : (byte)0x1A;
-                IslandSurface.Background = FrozenBrush(MediaColor.FromArgb(tintAlpha, tintColor.R, tintColor.G, tintColor.B));
-                IslandSurface.BorderBrush = FrozenBrush(MediaColor.FromArgb(theme.IsDark ? (byte)0x88 : (byte)0x66, tintColor.R, tintColor.G, tintColor.B));
+                var baseSurface = theme.IsDark ? theme.IslandActiveBackground : MediaColor.FromRgb(0xFF, 0xFF, 0xFF);
+                IslandSurface.Background = FrozenBrush(BlendColor(baseSurface, indicatorColor, theme.IsDark ? 0.14 : 0.08));
+                IslandSurface.BorderBrush = FrozenBrush(MediaColor.FromArgb(theme.IsDark ? (byte)0x8C : (byte)0x78, indicatorColor.R, indicatorColor.G, indicatorColor.B));
             }
         }
         else if (isWorking || isPeeking)
@@ -565,7 +587,9 @@ public partial class IslandWindow : Window
             IslandSurface.Background = FrozenBrush(opaqueWin10Cover
                 ? BlendColor(baseTaskbar, theme.IsDark ? MediaColor.FromRgb(0xFF, 0xFF, 0xFF) : MediaColor.FromRgb(0x00, 0x00, 0x00), 0.06)
                 : theme.IslandActiveBackground);
-            IslandSurface.BorderBrush = isWin10 ? System.Windows.Media.Brushes.Transparent : FrozenBrush(theme.IslandBorder);
+            IslandSurface.BorderBrush = isWin10
+                ? System.Windows.Media.Brushes.Transparent
+                : FrozenBrush(MediaColor.FromArgb(theme.IsDark ? (byte)0x48 : (byte)0x36, brandColor.R, brandColor.G, brandColor.B));
         }
         else
         {
@@ -573,12 +597,14 @@ public partial class IslandWindow : Window
             IslandSurface.BorderBrush = System.Windows.Media.Brushes.Transparent;
         }
 
-        // Signature Windows 10 bottom taskbar accent indicator line
-        if (isWin10 && !_currentGeometry.IsVertical && !isWorking)
+        // Bottom brand/status indicator rail (Win10 flush line / Win11 subtle centered brand pill)
+        if (!_currentGeometry.IsVertical && !isWorking)
         {
             Win10BottomBar.Visibility = Visibility.Visible;
             Win10BottomBar.Background = FrozenBrush(indicatorColor);
-            if (_isHovered || _isFlyoutOpen || isAttention || isPeeking || isDone)
+            Win10BottomBar.CornerRadius = isWin10 ? new CornerRadius(0) : new CornerRadius(1);
+            Win10BottomBar.Margin = isWin10 ? new Thickness(0) : new Thickness(0, 0, 0, 1);
+            if (isWin10 && (_isHovered || _isFlyoutOpen || isAttention || isPeeking || isDone))
             {
                 Win10BottomBar.HorizontalAlignment = System.Windows.HorizontalAlignment.Stretch;
                 Win10BottomBar.Width = double.NaN;
@@ -586,7 +612,7 @@ public partial class IslandWindow : Window
             else
             {
                 Win10BottomBar.HorizontalAlignment = System.Windows.HorizontalAlignment.Center;
-                Win10BottomBar.Width = 34;
+                Win10BottomBar.Width = isAttention ? 50 : (isDone || isPeeking ? 42 : 32);
             }
         }
         else
@@ -793,6 +819,7 @@ public partial class IslandWindow : Window
         {
             StopMorph();
             _isDraggingManual = true;
+            _dragMoved = false;
             Win32Native.GetCursorPos(out var pt);
             _dragStartScreenPx = new MediaPoint(pt.X, pt.Y);
             _dragStartOffsetX = Left - (_currentGeometry.TaskbarRectPx.Left / Math.Max(1.0, _currentGeometry.DpiScale));
@@ -823,6 +850,8 @@ public partial class IslandWindow : Window
         double scale = Math.Max(1.0, _currentGeometry.DpiScale);
         double dx = (pt.X - _dragStartScreenPx.X) / scale;
         double dy = (pt.Y - _dragStartScreenPx.Y) / scale;
+        if (Math.Abs(dx) + Math.Abs(dy) >= 4)
+            _dragMoved = true;
 
         if (!_currentGeometry.IsVertical)
         {
@@ -840,15 +869,79 @@ public partial class IslandWindow : Window
     private void OnIslandMouseLeftUp(object sender, MouseButtonEventArgs e)
     {
         if (!_isDraggingManual) return;
-        _isDraggingManual = false;
-        ReleaseMouseCapture();
-
-        Win32Native.GetCursorPos(out var pt);
-        double moved = Math.Abs(pt.X - _dragStartScreenPx.X) + Math.Abs(pt.Y - _dragStartScreenPx.Y);
-        if (moved < 5)
+        bool wasClick = !_dragMoved;
+        FinishManualDrag(saveIfMoved: true);
+        if (wasClick)
             IslandClicked?.Invoke();
-        else
+    }
+
+    private void FinishManualDrag(bool saveIfMoved)
+    {
+        if (!_isDraggingManual) return;
+        _isDraggingManual = false;
+        if (IsMouseCaptured) ReleaseMouseCapture();
+        if (saveIfMoved && _dragMoved)
             _settings.Save(notify: false);
+        _dragMoved = false;
+    }
+
+    private void OnIslandMouseRightUp(object sender, MouseButtonEventArgs e)
+    {
+        SuppressHoverTemporarily();
+        e.Handled = true;
+        OpenQuickContextMenu();
+    }
+
+    private void OpenQuickContextMenu()
+    {
+        var menu = new ContextMenu
+        {
+            Style = (Style)FindResource("ThemedContextMenuStyle"),
+            PlacementTarget = IslandSurface
+        };
+
+        var itemStyle = (Style)FindResource("ThemedMenuItemStyle");
+        var sepStyle = (Style)FindResource("ThemedMenuSeparatorStyle");
+
+        var toggleItem = new MenuItem { Style = itemStyle, Header = _isFlyoutOpen ? "Fechar painel" : "Abrir painel" };
+        toggleItem.Click += (_, _) => IslandClicked?.Invoke();
+        menu.Items.Add(toggleItem);
+
+        var chatItem = new MenuItem { Style = itemStyle, Header = "Chat rápido", InputGestureText = "Ctrl+2" };
+        chatItem.Click += (_, _) => QuickChatRequested?.Invoke();
+        menu.Items.Add(chatItem);
+
+        if (_sessionCount > 1)
+        {
+            var nextItem = new MenuItem { Style = itemStyle, Header = "Alternar aviso", InputGestureText = "Scroll" };
+            nextItem.Click += (_, _) => _sessions.CycleSelection(1);
+            menu.Items.Add(nextItem);
+        }
+
+        if (_currentSession.IsActionableAlert)
+        {
+            var dismissItem = new MenuItem { Style = itemStyle, Header = "Dispensar aviso atual", InputGestureText = "Botão meio" };
+            dismissItem.Click += (_, _) => _sessions.DismissSession(_currentSession.Id);
+            menu.Items.Add(dismissItem);
+        }
+
+        menu.Items.Add(new Separator { Style = sepStyle });
+
+        var realignItem = new MenuItem { Style = itemStyle, Header = "Realinhar na barra" };
+        realignItem.Click += (_, _) => RepositionImmediately();
+        menu.Items.Add(realignItem);
+
+        var settingsItem = new MenuItem { Style = itemStyle, Header = "Configurações e Hooks", InputGestureText = "Ctrl+," };
+        settingsItem.Click += (_, _) => ContextMenuRequested?.Invoke();
+        menu.Items.Add(settingsItem);
+
+        menu.Items.Add(new Separator { Style = sepStyle });
+
+        var hideItem = new MenuItem { Style = itemStyle, Header = "Ocultar da barra" };
+        hideItem.Click += (_, _) => ToggleVisibility();
+        menu.Items.Add(hideItem);
+
+        menu.IsOpen = true;
     }
 
     private void OnIslandMouseDown(object sender, MouseButtonEventArgs e)

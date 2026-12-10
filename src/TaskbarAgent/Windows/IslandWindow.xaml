@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:TaskbarAgent.Controls"
-        Title="Taskbar Agent Island"
+        Title="Taskbar Agent"
         WindowStyle="None"
         AllowsTransparency="True"
         Background="Transparent"
@@ -15,6 +15,7 @@
         UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Display"
         TextOptions.TextRenderingMode="ClearType"
+        AutomationProperties.Name="Taskbar Agent na barra de tarefas"
         Width="136" Height="40">
     <Grid x:Name="RootGrid">
         <!-- Main Dynamic Island Surface Pill -->
@@ -26,40 +27,44 @@
                 Cursor="Hand"
                 ClipToBounds="True">
             <Grid>
-                <!-- HORIZONTAL TASKBAR LAYOUT (Bottom / Top — Windows News & Weather style) -->
-                <Grid x:Name="HorizontalLayout" Margin="9,0,9,0" Visibility="Visible">
+                <!-- HORIZONTAL TASKBAR LAYOUT (Bottom / Top — protected descender clearance above bottom rail) -->
+                <Grid x:Name="HorizontalLayout" Margin="10,1,9,5" Visibility="Visible">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
 
-                    <!-- Animated Mascot -->
+                    <!-- Animated Brand Mascot -->
                     <controls:MascotView x:Name="HorizontalMascot"
                                          Grid.Column="0"
-                                         Width="24" Height="20"
+                                         Width="23" Height="19"
                                          VerticalAlignment="Center"
                                          Margin="0,0,8,0"/>
 
-                    <!-- Two-line crisp Touch Bar + Windows Weather typography -->
-                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,-1,4,0">
+                    <!-- Two-line crisp typography with BlockLineHeight descender clearance -->
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,4,0">
                         <TextBlock x:Name="HHeadlineText"
                                    Text="Pronto"
                                    FontFamily="{DynamicResource UiFontFamily}"
-                                   FontSize="12"
+                                   FontSize="11.5"
                                    FontWeight="SemiBold"
+                                   LineHeight="14"
+                                   LineStackingStrategy="BlockLineHeight"
                                    Foreground="{DynamicResource TextPrimaryBrush}"
                                    TextTrimming="CharacterEllipsis"/>
                         <TextBlock x:Name="HDetailText"
-                                   Text="Aguardando prompt"
+                                   Text="Sem avisos"
                                    FontFamily="{DynamicResource UiFontFamily}"
-                                   FontSize="11"
+                                   FontSize="10.5"
+                                   LineHeight="13"
+                                   LineStackingStrategy="BlockLineHeight"
                                    Foreground="{DynamicResource TextSecondaryBrush}"
                                    TextTrimming="CharacterEllipsis"
-                                   Margin="0,-1,0,0"/>
+                                   Margin="0,1,0,0"/>
                     </StackPanel>
 
-                    <!-- Multi-agent indicator badge + live elapsed timer during active work -->
+                    <!-- Live elapsed timer + multi-agent indicator badge -->
                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                         <TextBlock x:Name="HElapsedText"
                                    Text="12s"
@@ -73,7 +78,7 @@
 
                         <Border x:Name="HCountBadge"
                                 VerticalAlignment="Center"
-                                Padding="5,1.5"
+                                Padding="5.5,1.5"
                                 CornerRadius="8"
                                 Background="{DynamicResource FlyoutControlBrush}"
                                 BorderBrush="{DynamicResource IslandBorderBrush}"
@@ -90,7 +95,7 @@
                 </Grid>
 
                 <!-- VERTICAL TASKBAR LAYOUT (Left / Right taskbar) -->
-                <Grid x:Name="VerticalLayout" Margin="4,4,4,6" VerticalAlignment="Center" Visibility="Collapsed">
+                <Grid x:Name="VerticalLayout" Margin="4,4,4,8" VerticalAlignment="Center" Visibility="Collapsed">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
@@ -101,17 +106,19 @@
                     <controls:MascotView x:Name="VerticalMascot"
                                          Grid.Row="0"
                                          Animate="False"
-                                         Width="24" Height="20"
+                                         Width="22" Height="18"
                                          HorizontalAlignment="Center"
-                                         Margin="0,1,0,4"/>
+                                         Margin="0,0,0,3"/>
 
                     <TextBlock x:Name="VStateText"
                                Grid.Row="1"
-                               Text="Ready"
+                               Text="Pronto"
                                HorizontalAlignment="Center"
                                FontFamily="{DynamicResource UiFontFamily}"
                                FontSize="10.5"
                                FontWeight="SemiBold"
+                               LineHeight="13"
+                               LineStackingStrategy="BlockLineHeight"
                                Foreground="{DynamicResource TextPrimaryBrush}"
                                TextTrimming="CharacterEllipsis"/>
 
@@ -121,17 +128,20 @@
                                HorizontalAlignment="Center"
                                FontFamily="{DynamicResource UiFontFamily}"
                                FontSize="9.5"
+                               LineHeight="12"
+                               LineStackingStrategy="BlockLineHeight"
                                Foreground="{DynamicResource TextSecondaryBrush}"
                                TextTrimming="CharacterEllipsis"
-                               Margin="0,0,0,2"/>
+                               Margin="0,1,0,3"/>
 
                     <Border x:Name="VCountBadge"
                             Grid.Row="3"
                             HorizontalAlignment="Center"
-                            Margin="0,2,0,0"
-                            Padding="4,0.5"
+                            Padding="4.5,0.5"
                             CornerRadius="6"
                             Background="{DynamicResource FlyoutControlBrush}"
+                            BorderBrush="{DynamicResource IslandBorderBrush}"
+                            BorderThickness="1"
                             Visibility="Collapsed">
                         <TextBlock x:Name="VCountText"
                                    Text="+2"
@@ -142,30 +152,32 @@
                     </Border>
                 </Grid>
 
-                <!-- Windows 10 native bottom taskbar indicator line (idle/hover/alert) -->
+                <!-- Bottom brand/status indicator line (Win10 flush accent / Win11 subtle centered pill) -->
                 <Border x:Name="Win10BottomBar"
                         VerticalAlignment="Bottom"
                         HorizontalAlignment="Center"
-                        Width="44"
-                        Height="2.5"
+                        Width="34"
+                        Height="2"
+                        CornerRadius="1"
+                        Margin="0,0,0,1"
                         Background="{DynamicResource AccentBrush}"
                         Visibility="Collapsed"/>
 
-                <!-- Subtle Dynamic Island bottom hairline progress shimmer during active work -->
+                <!-- Dynamic Island bottom hairline progress shimmer during active work -->
                 <Grid x:Name="ProgressTrack"
                       VerticalAlignment="Bottom"
-                      Height="2.5"
-                      Margin="0,0,0,0"
+                      Height="2"
+                      Margin="10,0,10,1"
                       ClipToBounds="True"
                       Opacity="0">
                     <Border x:Name="ProgressBar"
-                            Width="68"
-                            Height="2.5"
-                            CornerRadius="0"
+                            Width="64"
+                            Height="2"
+                            CornerRadius="1"
                             HorizontalAlignment="Left"
                             Background="{DynamicResource ClaudeAccentBrush}">
                         <Border.RenderTransform>
-                            <TranslateTransform x:Name="ProgressTransform" X="-70"/>
+                            <TranslateTransform x:Name="ProgressTransform" X="-68"/>
                         </Border.RenderTransform>
                     </Border>
                 </Grid>

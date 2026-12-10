@@ -68,6 +68,7 @@ public sealed class HookManagerService
             list.Add(new HookStatusInfo
             {
                 Provider = ProviderKind.Antigravity,
+                Brand = BrandKind.Antigravity,
                 DisplayName = "Antigravity",
                 ConfigPath = agyHooks,
                 IsToolDetected = true,
@@ -83,6 +84,7 @@ public sealed class HookManagerService
             list.Add(new HookStatusInfo
             {
                 Provider = ProviderKind.Claude,
+                Brand = BrandKind.ClaudeCode,
                 DisplayName = "Claude Code",
                 ConfigPath = claudeSettings,
                 IsToolDetected = true,
@@ -98,6 +100,7 @@ public sealed class HookManagerService
             list.Add(new HookStatusInfo
             {
                 Provider = ProviderKind.Gemini,
+                Brand = BrandKind.GeminiCli,
                 DisplayName = "Gemini CLI",
                 ConfigPath = geminiSettings,
                 IsToolDetected = true,
@@ -113,6 +116,7 @@ public sealed class HookManagerService
             list.Add(new HookStatusInfo
             {
                 Provider = ProviderKind.Codex,
+                Brand = BrandKind.Codex,
                 DisplayName = "Codex CLI",
                 ConfigPath = codexConfig,
                 IsToolDetected = true,
@@ -141,7 +145,7 @@ public sealed class HookManagerService
                 "gemini"),
             ProviderKind.Codex => InstallCodexHook(
                 customConfigPath ?? Path.Combine(userProfile, ".codex", "config.toml")),
-            _ => (false, "Unsupported provider.")
+            _ => (false, "Provedor não suportado para hooks.")
         };
     }
 
@@ -155,12 +159,12 @@ public sealed class HookManagerService
             ProviderKind.Claude => UninstallJsonHooks(customConfigPath ?? Path.Combine(userProfile, ".claude", "settings.json")),
             ProviderKind.Gemini => UninstallJsonHooks(customConfigPath ?? Path.Combine(userProfile, ".gemini", "settings.json")),
             ProviderKind.Codex => UninstallCodexHook(customConfigPath ?? Path.Combine(userProfile, ".codex", "config.toml")),
-            _ => (false, "Unsupported provider.")
+            _ => (false, "Provedor não suportado para hooks.")
         };
     }
 
     public string GetGenericWebhookSnippet(int port)
-        => $"Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:{port}/event' -ContentType 'application/json' -Body '{{\"provider\":\"ide\",\"state\":\"working\",\"headline\":\"Building\",\"message\":\"Compiling project...\",\"project\":\"MyApp\"}}'";
+        => $"Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:{port}/event' -ContentType 'application/json' -Body '{{\"provider\":\"ide\",\"state\":\"working\",\"headline\":\"Compilando\",\"message\":\"Executando build local...\",\"project\":\"MeuProjeto\"}}'";
 
     private (bool Success, string Message) InstallAntigravityHooks(string configPath)
     {
@@ -210,11 +214,11 @@ public sealed class HookManagerService
             };
 
             File.WriteAllText(configPath, root.ToJsonString(CleanJsonOptions));
-            return (true, "Hooks do Antigravity instalados em hooks.json");
+            return (true, "Hooks do Antigravity conectados em hooks.json (backup seguro salvo).");
         }
         catch (Exception ex)
         {
-            return (false, $"Failed to install Antigravity hooks: {ex.Message}");
+            return (false, $"Não foi possível conectar hooks do Antigravity: {ex.Message}");
         }
     }
 
@@ -223,7 +227,7 @@ public sealed class HookManagerService
         try
         {
             if (!File.Exists(configPath))
-                return (true, "hooks.json não existe.");
+                return (true, "hooks.json não encontrado; nada para remover.");
 
             BackupFile(configPath);
             var root = JsonNode.Parse(File.ReadAllText(configPath)) as JsonObject;
@@ -239,11 +243,11 @@ public sealed class HookManagerService
                 root.Remove(k);
 
             File.WriteAllText(configPath, root.ToJsonString(CleanJsonOptions));
-            return (true, "Hooks do Antigravity removidos.");
+            return (true, "Hooks do Antigravity desconectados com segurança.");
         }
         catch (Exception ex)
         {
-            return (false, $"Failed to uninstall Antigravity hooks: {ex.Message}");
+            return (false, $"Não foi possível desconectar hooks do Antigravity: {ex.Message}");
         }
     }
 
@@ -301,11 +305,11 @@ public sealed class HookManagerService
             }
 
             File.WriteAllText(configPath, root.ToJsonString(CleanJsonOptions));
-            return (true, $"Hooks instalados em {Path.GetFileName(configPath)}");
+            return (true, $"Hooks conectados em {Path.GetFileName(configPath)} (backup seguro salvo).");
         }
         catch (Exception ex)
         {
-            return (false, $"Failed to install hooks: {ex.Message}");
+            return (false, $"Não foi possível conectar os hooks: {ex.Message}");
         }
     }
 
@@ -314,12 +318,12 @@ public sealed class HookManagerService
         try
         {
             if (!File.Exists(configPath))
-                return (true, "Config file does not exist.");
+                return (true, "Arquivo de configuração não encontrado; nada para remover.");
 
             BackupFile(configPath);
             var root = JsonNode.Parse(File.ReadAllText(configPath)) as JsonObject;
             if (root?["hooks"] is not JsonObject hooksObj)
-                return (true, "No hooks configured.");
+                return (true, "Nenhum hook do Taskbar Agent estava ativo.");
 
             var emptyKeys = new List<string>();
             foreach (var kvp in hooksObj)
@@ -339,11 +343,11 @@ public sealed class HookManagerService
                 root.Remove("hooks");
 
             File.WriteAllText(configPath, root.ToJsonString(CleanJsonOptions));
-            return (true, "Hooks removed cleanly.");
+            return (true, "Hooks desconectados com segurança.");
         }
         catch (Exception ex)
         {
-            return (false, $"Failed to uninstall hooks: {ex.Message}");
+            return (false, $"Não foi possível desconectar os hooks: {ex.Message}");
         }
     }
 
@@ -363,11 +367,11 @@ public sealed class HookManagerService
             var escapedExe = HookExePath.Replace("\\", "\\\\");
             lines.Add($"notify = [\"{escapedExe}\", \"--hook\", \"codex\"] # TaskbarAgent");
             File.WriteAllLines(configPath, lines);
-            return (true, "Codex notify hook installed.");
+            return (true, "Hook de notificação do Codex CLI conectado.");
         }
         catch (Exception ex)
         {
-            return (false, $"Failed to install Codex hook: {ex.Message}");
+            return (false, $"Não foi possível conectar o hook do Codex: {ex.Message}");
         }
     }
 
@@ -375,15 +379,15 @@ public sealed class HookManagerService
     {
         try
         {
-            if (!File.Exists(configPath)) return (true, "Codex config not found.");
+            if (!File.Exists(configPath)) return (true, "Configuração do Codex não encontrada.");
             BackupFile(configPath);
             var lines = File.ReadAllLines(configPath).Where(l => !l.Contains(HookMarker, StringComparison.OrdinalIgnoreCase)).ToList();
             File.WriteAllLines(configPath, lines);
-            return (true, "Codex hook removed.");
+            return (true, "Hook do Codex CLI desconectado.");
         }
         catch (Exception ex)
         {
-            return (false, $"Failed to uninstall Codex hook: {ex.Message}");
+            return (false, $"Não foi possível desconectar o hook do Codex: {ex.Message}");
         }
     }
 

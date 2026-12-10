@@ -40,13 +40,14 @@ public static class HumanE2ERunner
         }
 
         // Enforce deterministic clean Win10 Dark theme & calm defaults for visual E2E testing
-        var testTheme = theme.ComputeTheme(AppThemeMode.Dark, ShellStyleMode.Windows10);
-        theme.ApplyToApplicationResources(testTheme);
         settings.Current.ShellStyle = ShellStyleMode.Windows10;
         settings.Current.Theme = AppThemeMode.Dark;
         settings.Current.OpenOnHover = false;
         settings.Current.CoverWeatherWidget = true;
         settings.Current.EnableSubtleSounds = false;
+        theme.Refresh();
+        var testTheme = theme.Current;
+        theme.ApplyToApplicationResources(testTheme);
 
         // Pre-warm tool cache off UI thread just like real startup
         await Task.Run(() => launcher.GetTools(forceRefresh: true));

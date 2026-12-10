@@ -7,30 +7,40 @@
     <Grid>
         <Viewbox Stretch="Uniform">
             <Grid Width="24" Height="20">
-                <!-- CLAUDE PIXEL MASCOT (inspired by Touch Bar pixel crab/bot) -->
-                <Canvas x:Name="ClaudeCanvas" Width="24" Height="20" Visibility="Visible">
+                <!-- 1. CLAUDE CODE PIXEL CRAB MASCOT -->
+                <Canvas x:Name="ClaudeCodeCanvas" Width="24" Height="20" Visibility="Visible">
                     <Canvas.RenderTransform>
                         <TranslateTransform x:Name="ClaudeBounce" Y="0"/>
                     </Canvas.RenderTransform>
-                    <!-- Main pixel body -->
                     <Rectangle x:Name="ClaudeBody" Canvas.Left="4" Canvas.Top="3" Width="16" Height="9" Fill="#D97757"/>
-                    <!-- Side arms / ears -->
                     <Rectangle x:Name="ClaudeArmL" Canvas.Left="2" Canvas.Top="6" Width="2" Height="3.5" Fill="#D97757"/>
                     <Rectangle x:Name="ClaudeArmR" Canvas.Left="20" Canvas.Top="6" Width="2" Height="3.5" Fill="#D97757"/>
-                    <!-- Eyes (cutout matched to island background) -->
-                    <Rectangle x:Name="ClaudeEyeL" Canvas.Left="7" Canvas.Top="6" Width="2" Height="2.5" Fill="#1E1E1E"/>
-                    <Rectangle x:Name="ClaudeEyeR" Canvas.Left="15" Canvas.Top="6" Width="2" Height="2.5" Fill="#1E1E1E"/>
-                    <!-- 4 animated pixel legs -->
+                    <Rectangle x:Name="ClaudeEyeL" Canvas.Left="7" Canvas.Top="6" Width="2" Height="2.5" Fill="#1C1C1C"/>
+                    <Rectangle x:Name="ClaudeEyeR" Canvas.Left="15" Canvas.Top="6" Width="2" Height="2.5" Fill="#1C1C1C"/>
                     <Rectangle x:Name="ClaudeLeg1" Canvas.Left="5" Canvas.Top="12" Width="2" Height="4" Fill="#D97757"/>
                     <Rectangle x:Name="ClaudeLeg2" Canvas.Left="8.5" Canvas.Top="12" Width="2" Height="4" Fill="#D97757"/>
                     <Rectangle x:Name="ClaudeLeg3" Canvas.Left="13.5" Canvas.Top="12" Width="2" Height="4" Fill="#D97757"/>
                     <Rectangle x:Name="ClaudeLeg4" Canvas.Left="17" Canvas.Top="12" Width="2" Height="4" Fill="#D97757"/>
                 </Canvas>
 
-                <!-- GEMINI SPARKLE MASCOT -->
-                <Grid x:Name="GeminiCanvas" Width="24" Height="20" Visibility="Collapsed">
+                <!-- 2. CLAUDE APP / WEB STARBURST -->
+                <Canvas x:Name="ClaudeAppCanvas" Width="24" Height="20" Visibility="Collapsed" RenderTransformOrigin="0.5,0.5">
+                    <Canvas.RenderTransform>
+                        <TransformGroup>
+                            <ScaleTransform x:Name="ClaudeAppScale" ScaleX="1" ScaleY="1"/>
+                            <RotateTransform x:Name="ClaudeAppRotate" Angle="0"/>
+                        </TransformGroup>
+                    </Canvas.RenderTransform>
+                    <Path x:Name="ClaudeAppBurst"
+                          Data="M 12,2.2 L 12,17.8 M 4.2,10 L 19.8,10 M 6.4,4.4 L 17.6,15.6 M 17.6,4.4 L 6.4,15.6 M 9,2.8 L 15,17.2 M 15,2.8 L 9,17.2"
+                          Stroke="#D97757" StrokeThickness="1.75" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                    <Ellipse x:Name="ClaudeAppHub" Canvas.Left="9.6" Canvas.Top="7.6" Width="4.8" Height="4.8" Fill="#D97757"/>
+                </Canvas>
+
+                <!-- 3. GEMINI / GEMINI CLI SPARKLE -->
+                <Canvas x:Name="GeminiCanvas" Width="24" Height="20" Visibility="Collapsed">
                     <Path x:Name="GeminiStar"
-                          Data="M 12,1.5 C 12.6,7.2 15.3,9.6 20.5,10 C 15.3,10.4 12.6,12.8 12,18.5 C 11.4,12.8 8.7,10.4 3.5,10 C 8.7,9.6 11.4,7.2 12,1.5 Z"
+                          Data="M 11,1.6 C 11.6,7.1 14.2,9.5 19.4,10 C 14.2,10.5 11.6,12.9 11,18.4 C 10.4,12.9 7.8,10.5 2.6,10 C 7.8,9.5 10.4,7.1 11,1.6 Z"
                           Fill="#669DF6"
                           RenderTransformOrigin="0.5,0.5">
                         <Path.RenderTransform>
@@ -40,37 +50,203 @@
                             </TransformGroup>
                         </Path.RenderTransform>
                     </Path>
-                    <!-- Small secondary companion sparkle -->
                     <Path x:Name="GeminiSubStar"
-                          Data="M 19,2.5 C 19.2,4.1 20,4.8 21.5,5 C 20,5.2 19.2,5.9 19,7.5 C 18.8,5.9 18,5.2 16.5,5 C 18,4.8 18.8,4.1 19,2.5 Z"
-                          Fill="#669DF6" Opacity="0.72"/>
-                </Grid>
-
-                <!-- CHATGPT / CODEX GEOMETRIC APERTURE MASCOT -->
-                <Grid x:Name="OpenAiCanvas" Width="24" Height="20" Visibility="Collapsed">
-                    <Canvas Width="24" Height="20" RenderTransformOrigin="0.5,0.5">
-                        <Canvas.RenderTransform>
-                            <RotateTransform x:Name="OpenAiRotate" Angle="0"/>
-                        </Canvas.RenderTransform>
-                        <Ellipse x:Name="OpenAiRing" Canvas.Left="4" Canvas.Top="2" Width="16" Height="16"
-                                 Stroke="#2AB88F" StrokeThickness="1.8" StrokeDashArray="3.2 1.6"/>
-                        <Polygon x:Name="OpenAiHex"
-                                 Points="12,5.5 15.9,7.75 15.9,12.25 12,14.5 8.1,12.25 8.1,7.75"
-                                 Stroke="#2AB88F" StrokeThickness="1.4" Fill="Transparent"/>
-                        <Ellipse x:Name="OpenAiCore" Canvas.Left="10.2" Canvas.Top="8.2" Width="3.6" Height="3.6" Fill="#2AB88F"/>
-                    </Canvas>
-                </Grid>
-
-                <!-- IDE / TERMINAL AGENT MASCOT -->
-                <Canvas x:Name="IdeCanvas" Width="24" Height="20" Visibility="Collapsed">
-                    <Border x:Name="IdeFrame" Canvas.Left="2.5" Canvas.Top="2.5" Width="19" Height="15"
-                            CornerRadius="3" BorderBrush="#60CDFF" BorderThickness="1.6" Background="Transparent"/>
-                    <Path x:Name="IdeChevron" Data="M 6.5,7 L 10,10 L 6.5,13"
-                          Stroke="#60CDFF" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
-                    <Rectangle x:Name="IdeCursor" Canvas.Left="12" Canvas.Top="11.5" Width="5.5" Height="1.8" RadiusX="0.6" RadiusY="0.6" Fill="#60CDFF"/>
+                          Data="M 18.8,2.2 C 19.0,3.8 19.8,4.5 21.3,4.7 C 19.8,4.9 19.0,5.6 18.8,7.2 C 18.6,5.6 17.8,4.9 16.3,4.7 C 17.8,4.5 18.6,3.8 18.8,2.2 Z"
+                          Fill="#A78BFA" Opacity="0.88"/>
+                    <!-- Subtle CLI prompt glyph shown only for GeminiCli -->
+                    <Path x:Name="GeminiCliBadge"
+                          Data="M 16.2,13.6 L 18.6,15.4 L 16.2,17.2 M 19.4,17.2 L 21.6,17.2"
+                          Stroke="#A78BFA" StrokeThickness="1.45" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                          Visibility="Collapsed"/>
                 </Canvas>
 
-                <!-- WINDOWS 10/11 CIRCULAR CORNER BADGE (shows ! on approval/error or active session count like Win10 Weather) -->
+                <!-- 4. ANTIGRAVITY ORBITAL DELTA -->
+                <Canvas x:Name="AntigravityCanvas" Width="24" Height="20" Visibility="Collapsed">
+                    <Canvas.RenderTransform>
+                        <TranslateTransform x:Name="AntigravityFloat" Y="0"/>
+                    </Canvas.RenderTransform>
+                    <!-- Sculpted soaring gravity-free A-arch -->
+                    <Path x:Name="AntigravityArch"
+                          Data="M 4.4,16.4 C 6.8,6.2 9.5,2.0 12.0,2.0 C 14.5,2.0 17.2,6.2 19.6,16.4 C 16.6,11.9 14.3,10.2 12.0,10.2 C 9.7,10.2 7.4,11.9 4.4,16.4 Z"
+                          Fill="#38BDF8"/>
+                    <!-- Floating orbital core -->
+                    <Ellipse x:Name="AntigravityOrb" Canvas.Left="10.2" Canvas.Top="13.8" Width="3.6" Height="3.6" Fill="#818CF8"/>
+                </Canvas>
+
+                <!-- 5. CHATGPT INTERLACED 6-PETAL BLOSSOM -->
+                <Canvas x:Name="ChatGptCanvas" Width="24" Height="20" Visibility="Collapsed" RenderTransformOrigin="0.5,0.5">
+                    <Canvas.RenderTransform>
+                        <RotateTransform x:Name="ChatGptRotate" Angle="0"/>
+                    </Canvas.RenderTransform>
+                    <Path x:Name="ChatGptPetal1" Data="M 12,10 L 12,5.0 A 2.8,2.8 0 0 1 16.8,6.9" Stroke="#19C37D" StrokeThickness="1.65" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                    <Path x:Name="ChatGptPetal2" Data="M 12,10 L 12,5.0 A 2.8,2.8 0 0 1 16.8,6.9" Stroke="#19C37D" StrokeThickness="1.65" StrokeStartLineCap="Round" StrokeEndLineCap="Round">
+                        <Path.RenderTransform><RotateTransform Angle="60" CenterX="12" CenterY="10"/></Path.RenderTransform>
+                    </Path>
+                    <Path x:Name="ChatGptPetal3" Data="M 12,10 L 12,5.0 A 2.8,2.8 0 0 1 16.8,6.9" Stroke="#19C37D" StrokeThickness="1.65" StrokeStartLineCap="Round" StrokeEndLineCap="Round">
+                        <Path.RenderTransform><RotateTransform Angle="120" CenterX="12" CenterY="10"/></Path.RenderTransform>
+                    </Path>
+                    <Path x:Name="ChatGptPetal4" Data="M 12,10 L 12,5.0 A 2.8,2.8 0 0 1 16.8,6.9" Stroke="#19C37D" StrokeThickness="1.65" StrokeStartLineCap="Round" StrokeEndLineCap="Round">
+                        <Path.RenderTransform><RotateTransform Angle="180" CenterX="12" CenterY="10"/></Path.RenderTransform>
+                    </Path>
+                    <Path x:Name="ChatGptPetal5" Data="M 12,10 L 12,5.0 A 2.8,2.8 0 0 1 16.8,6.9" Stroke="#19C37D" StrokeThickness="1.65" StrokeStartLineCap="Round" StrokeEndLineCap="Round">
+                        <Path.RenderTransform><RotateTransform Angle="240" CenterX="12" CenterY="10"/></Path.RenderTransform>
+                    </Path>
+                    <Path x:Name="ChatGptPetal6" Data="M 12,10 L 12,5.0 A 2.8,2.8 0 0 1 16.8,6.9" Stroke="#19C37D" StrokeThickness="1.65" StrokeStartLineCap="Round" StrokeEndLineCap="Round">
+                        <Path.RenderTransform><RotateTransform Angle="300" CenterX="12" CenterY="10"/></Path.RenderTransform>
+                    </Path>
+                    <Ellipse x:Name="ChatGptCenter" Canvas.Left="10.0" Canvas.Top="8.0" Width="4.0" Height="4.0" Fill="#1E1E1E" Stroke="#19C37D" StrokeThickness="1.3"/>
+                </Canvas>
+
+                <!-- 6. CODEX CLI ROUNDED CODE EMBLEM -->
+                <Canvas x:Name="CodexCanvas" Width="24" Height="20" Visibility="Collapsed" RenderTransformOrigin="0.5,0.5">
+                    <Canvas.RenderTransform>
+                        <ScaleTransform x:Name="CodexScale" ScaleX="1" ScaleY="1"/>
+                    </Canvas.RenderTransform>
+                    <Border x:Name="CodexFrame" Canvas.Left="3.2" Canvas.Top="2.0" Width="17.6" Height="16.0"
+                            CornerRadius="5" BorderBrush="#818CF8" BorderThickness="1.75" Background="Transparent"/>
+                    <Path x:Name="CodexChevron" Data="M 7.2,7.2 L 10.6,10.0 L 7.2,12.8"
+                          Stroke="#818CF8" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                    <Rectangle x:Name="CodexCursor" Canvas.Left="12.2" Canvas.Top="11.4" Width="4.6" Height="1.9" RadiusX="0.7" RadiusY="0.7" Fill="#A5B4FC"/>
+                    <Ellipse x:Name="CodexSpark" Canvas.Left="15.2" Canvas.Top="5.2" Width="2.2" Height="2.2" Fill="#A5B4FC"/>
+                </Canvas>
+
+                <!-- 7. COPILOT VISOR -->
+                <Canvas x:Name="CopilotCanvas" Width="24" Height="20" Visibility="Collapsed">
+                    <Canvas.RenderTransform>
+                        <TranslateTransform x:Name="CopilotFloat" Y="0"/>
+                    </Canvas.RenderTransform>
+                    <Path x:Name="CopilotHelmet"
+                          Data="M 4.5,11 C 4.5,5.5 7.6,3.2 12,3.2 C 16.4,3.2 19.5,5.5 19.5,11 L 19.5,14.5 C 19.5,16.0 18.2,17.0 16.6,17.0 L 7.4,17.0 C 5.8,17.0 4.5,16.0 4.5,14.5 Z"
+                          Fill="Transparent" Stroke="#A78BFA" StrokeThickness="1.75"/>
+                    <Rectangle x:Name="CopilotVisor" Canvas.Left="6.4" Canvas.Top="7.6" Width="11.2" Height="5.8" RadiusX="2.5" RadiusY="2.5" Fill="#A78BFA" Opacity="0.28"/>
+                    <Rectangle x:Name="CopilotEyeL" Canvas.Left="8.6" Canvas.Top="9.0" Width="2.0" Height="3.2" RadiusX="0.9" RadiusY="0.9" Fill="#A78BFA"/>
+                    <Rectangle x:Name="CopilotEyeR" Canvas.Left="13.4" Canvas.Top="9.0" Width="2.0" Height="3.2" RadiusX="0.9" RadiusY="0.9" Fill="#A78BFA"/>
+                </Canvas>
+
+                <!-- 8. OPENCODE NESTED FRAME -->
+                <Canvas x:Name="OpenCodeCanvas" Width="24" Height="20" Visibility="Collapsed">
+                    <Border x:Name="OpenCodeOuter" Canvas.Left="4" Canvas.Top="2.2" Width="16" Height="15.6"
+                            CornerRadius="2.5" BorderBrush="#F472B6" BorderThickness="1.8" Background="Transparent"/>
+                    <Rectangle x:Name="OpenCodeInner" Canvas.Left="8.5" Canvas.Top="6.7" Width="7" Height="6.6" RadiusX="1" RadiusY="1" Fill="#F472B6"/>
+                </Canvas>
+
+                <!-- 9. GODOT ENGINE ROBOT HEAD -->
+                <Canvas x:Name="GodotCanvas" Width="24" Height="20" Visibility="Collapsed">
+                    <Canvas.RenderTransform>
+                        <TranslateTransform x:Name="GodotBounce" Y="0"/>
+                    </Canvas.RenderTransform>
+                    <!-- Robot crown prongs + head silhouette -->
+                    <Path x:Name="GodotHead"
+                          Data="M 6.0,5.2 L 7.6,2.4 L 9.4,4.2 L 10.7,4.2 L 10.9,2.2 L 13.1,2.2 L 13.3,4.2 L 14.6,4.2 L 16.4,2.4 L 18.0,5.2 L 19.6,7.0 L 19.6,12.8 C 19.6,15.8 16.6,17.6 12.0,17.6 C 7.4,17.6 4.4,15.8 4.4,12.8 L 4.4,7.0 Z"
+                          Fill="#5CA9E6"/>
+                    <!-- White eye sockets -->
+                    <Ellipse x:Name="GodotEyeOuterL" Canvas.Left="6.7" Canvas.Top="7.8" Width="3.8" Height="3.8" Fill="#F4F8FC"/>
+                    <Ellipse x:Name="GodotEyeOuterR" Canvas.Left="13.5" Canvas.Top="7.8" Width="3.8" Height="3.8" Fill="#F4F8FC"/>
+                    <!-- Pupils -->
+                    <Ellipse x:Name="GodotPupilL" Canvas.Left="7.8" Canvas.Top="8.9" Width="1.7" Height="1.7" Fill="#1E293B"/>
+                    <Ellipse x:Name="GodotPupilR" Canvas.Left="14.6" Canvas.Top="8.9" Width="1.7" Height="1.7" Fill="#1E293B"/>
+                    <!-- Nose + mouth accent -->
+                    <Rectangle x:Name="GodotNose" Canvas.Left="11.2" Canvas.Top="10.4" Width="1.6" Height="1.9" RadiusX="0.6" RadiusY="0.6" Fill="#F4F8FC"/>
+                    <Path x:Name="GodotMouth" Data="M 7.0,13.6 L 9.4,13.6 L 9.9,14.8 L 14.1,14.8 L 14.6,13.6 L 17.0,13.6"
+                          Stroke="#F4F8FC" StrokeThickness="1.25" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                </Canvas>
+
+                <!-- 10. VS CODE FOLDED RIBBON -->
+                <Canvas x:Name="VsCodeCanvas" Width="24" Height="20" Visibility="Collapsed">
+                    <Canvas.RenderTransform>
+                        <ScaleTransform x:Name="VsCodeScale" ScaleX="1" ScaleY="1" CenterX="12" CenterY="10"/>
+                    </Canvas.RenderTransform>
+                    <Path x:Name="VsCodeUpper" Data="M 4.8,13.6 L 16.0,3.2" Stroke="#23A9F2" StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                    <Path x:Name="VsCodeLower" Data="M 4.8,6.4 L 16.0,16.8" Stroke="#23A9F2" StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                    <Path x:Name="VsCodeLeft" Data="M 4.6,6.8 L 4.6,13.2" Stroke="#5CC4FF" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                    <Polygon x:Name="VsCodeSpine" Points="15.2,2.4 19.6,4.2 19.6,15.8 15.2,17.6" Fill="#23A9F2"/>
+                </Canvas>
+
+                <!-- 11. CURSOR 3D ISOMETRIC CUBE -->
+                <Canvas x:Name="CursorCanvas" Width="24" Height="20" Visibility="Collapsed" RenderTransformOrigin="0.5,0.5">
+                    <Canvas.RenderTransform>
+                        <ScaleTransform x:Name="CursorScale" ScaleX="1" ScaleY="1"/>
+                    </Canvas.RenderTransform>
+                    <!-- Top facet -->
+                    <Polygon x:Name="CursorTop" Points="12,1.8 19.4,5.9 12,10.0 4.6,5.9" Fill="#DCE3EE"/>
+                    <!-- Left facet -->
+                    <Polygon x:Name="CursorLeft" Points="4.6,5.9 12,10.0 12,18.2 4.6,14.1" Fill="#8D9BB0"/>
+                    <!-- Right facet -->
+                    <Polygon x:Name="CursorRight" Points="19.4,5.9 19.4,14.1 12,18.2 12,10.0" Fill="#556173"/>
+                    <!-- Inner cursor prism facet -->
+                    <Polygon x:Name="CursorPrism" Points="12,5.4 16.4,8.0 12,14.8 11.1,10.5 7.8,9.8" Fill="#FFFFFF" Opacity="0.92"/>
+                </Canvas>
+
+                <!-- 12. WINDSURF FLOWING WAVES -->
+                <Canvas x:Name="WindsurfCanvas" Width="24" Height="20" Visibility="Collapsed">
+                    <Canvas.RenderTransform>
+                        <TranslateTransform x:Name="WindsurfShift" X="0"/>
+                    </Canvas.RenderTransform>
+                    <Path x:Name="WindsurfWave1" Data="M 3.6,13.8 C 5.4,13.8 6.8,6.2 9.6,6.2" Stroke="#20E3B2" StrokeThickness="2.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                    <Path x:Name="WindsurfWave2" Data="M 8.2,14.6 C 10.4,14.6 11.8,5.4 15.0,5.4" Stroke="#20E3B2" StrokeThickness="2.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                    <Path x:Name="WindsurfWave3" Data="M 13.4,14.2 C 15.6,14.2 17.0,7.2 20.2,6.4" Stroke="#68F5D2" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                </Canvas>
+
+                <!-- 13. VISUAL STUDIO PURPLE INFINITY RIBBON -->
+                <Canvas x:Name="VisualStudioCanvas" Width="24" Height="20" Visibility="Collapsed">
+                    <Path x:Name="VsLoop" Data="M 4.4,7.4 L 15.6,16.8 L 19.2,15.0 L 19.2,5.0 L 15.6,3.2 L 4.4,12.6 Z"
+                          Stroke="#B180FF" StrokeThickness="2.15" StrokeLineJoin="Round" Fill="Transparent"/>
+                    <Polygon x:Name="VsRightBar" Points="15.6,3.2 19.4,4.9 19.4,15.1 15.6,16.8" Fill="#B180FF"/>
+                </Canvas>
+
+                <!-- 14. JETBRAINS PRODUCT BADGE (Rider / IntelliJ / PyCharm / WebStorm) -->
+                <Canvas x:Name="JetBrainsCanvas" Width="24" Height="20" Visibility="Collapsed">
+                    <Border x:Name="JbOuter" Canvas.Left="4" Canvas.Top="2" Width="16" Height="16" CornerRadius="3.5" Background="#F94B7D"/>
+                    <Border Canvas.Left="6.0" Canvas.Top="4.0" Width="12" Height="12" CornerRadius="1.5" Background="#16161A">
+                        <Grid>
+                            <TextBlock x:Name="JbMonogram" Text="RD"
+                                       FontFamily="Segoe UI Variable Text, Segoe UI"
+                                       FontSize="6.6" FontWeight="Bold"
+                                       Foreground="#FFFFFF"
+                                       HorizontalAlignment="Center" VerticalAlignment="Top"
+                                       Margin="0,0.4,0,0"/>
+                            <Rectangle Width="6.0" Height="1.3" Fill="#FFFFFF"
+                                       HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,1.6"/>
+                        </Grid>
+                    </Border>
+                </Canvas>
+
+                <!-- 15. ZED FRAMED Z -->
+                <Canvas x:Name="ZedCanvas" Width="24" Height="20" Visibility="Collapsed">
+                    <Path x:Name="ZedFrame" Data="M 4.5,7.2 L 4.5,3.2 L 18.8,3.2 M 19.5,12.8 L 19.5,16.8 L 5.2,16.8"
+                          Stroke="#56A0FF" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                    <Path x:Name="ZedLetter" Data="M 7.6,6.8 L 16.4,6.8 L 7.6,13.4 L 16.4,13.4"
+                          Stroke="#56A0FF" StrokeThickness="2.0" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                </Canvas>
+
+                <!-- 16. SUBLIME TEXT FOLDED S -->
+                <Canvas x:Name="SublimeCanvas" Width="24" Height="20" Visibility="Collapsed">
+                    <Polygon x:Name="SublimeTop" Points="6.5,5.8 17.5,2.6 17.5,6.2 6.5,9.4" Fill="#FFA31A"/>
+                    <Polygon x:Name="SublimeMid" Points="6.5,9.4 17.5,12.2 17.5,8.6 6.5,5.8" Fill="#D97706" Opacity="0.88"/>
+                    <Polygon x:Name="SublimeBot" Points="6.5,13.8 17.5,10.6 17.5,14.2 6.5,17.4" Fill="#FFA31A"/>
+                </Canvas>
+
+                <!-- 17. WINDOWS TERMINAL WINDOW -->
+                <Canvas x:Name="TerminalCanvas" Width="24" Height="20" Visibility="Collapsed">
+                    <Border x:Name="TermFrame" Canvas.Left="2.5" Canvas.Top="2.5" Width="19" Height="15"
+                            CornerRadius="3" BorderBrush="#94A3B8" BorderThickness="1.55" Background="Transparent"/>
+                    <Rectangle x:Name="TermBar" Canvas.Left="3.5" Canvas.Top="5.8" Width="17" Height="1.1" Fill="#94A3B8" Opacity="0.55"/>
+                    <Path x:Name="TermChevron" Data="M 6.4,8.6 L 9.8,11.3 L 6.4,14.0"
+                          Stroke="#4ADE80" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                    <Rectangle x:Name="TermCursor" Canvas.Left="11.6" Canvas.Top="12.6" Width="5.6" Height="1.8" RadiusX="0.6" RadiusY="0.6" Fill="#4ADE80"/>
+                </Canvas>
+
+                <!-- 18. GENERIC IDE CODE BRACKETS -->
+                <Canvas x:Name="GenericIdeCanvas" Width="24" Height="20" Visibility="Collapsed">
+                    <Path x:Name="GenLeft" Data="M 8.6,6.0 L 4.4,10.0 L 8.6,14.0"
+                          Stroke="#60CDFF" StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                    <Path x:Name="GenSlash" Data="M 13.4,4.8 L 10.6,15.2"
+                          Stroke="#9ADFFF" StrokeThickness="1.7" StrokeStartLineCap="Round"/>
+                    <Path x:Name="GenRight" Data="M 15.4,6.0 L 19.6,10.0 L 15.4,14.0"
+                          Stroke="#60CDFF" StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                </Canvas>
+
+                <!-- WINDOWS 10/11 CIRCULAR CORNER BADGE (! on approval/error, ✓ on done, or multi-agent count) -->
                 <Border x:Name="StatusBadgeBorder"
                         MinWidth="9.5"
                         Height="9.5"
