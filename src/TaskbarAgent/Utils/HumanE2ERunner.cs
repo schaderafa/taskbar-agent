@@ -54,10 +54,13 @@ public static class HumanE2ERunner
 
         // Pre-warm tool cache off UI thread just like real startup
         await Task.Run(() => launcher.GetTools(forceRefresh: true));
+        // Deterministic background simulation (real foreground rules are tested explicitly in Step 5c & 6c)
+        sessions.ForegroundCheckerOverride = (_, _) => false;
 
         var island = new IslandWindow(settings, theme, anchor, sessions) { EnableGlobalHotkey = false };
         var flyout = new FlyoutWindow(settings, theme, anchor, sessions, launcher, chat, hooks);
         flyout.IsTriggerHovered = () => island.IsPointerInsideIsland;
+        island.IsChatAvailable = () => launcher.GetActiveChatProviders(sessions.GetSessions()).Count > 0;
 
         void ToggleFlyoutLikeApp()
         {
@@ -89,9 +92,16 @@ public static class HumanE2ERunner
             flyout.PrewarmHandle();
             await WaitFramesAsync(220);
 
-            // --- STEP 1: Idle Compact Footprint ---
+            // --- STEP 1: Idle Compact Footprint + Neutral Surface Color + Zero Bottom Bar ---
             double idleW = island.CurrentIslandRectDip.Width;
+            var idleBg = island.CurrentSurfaceBackgroundColor;
+            bool idleBgNeutral = !idleBg.HasValue
+                || idleBg.Value.A < 20
+                || (Math.Max(idleBg.Value.R, Math.Max(idleBg.Value.G, idleBg.Value.B)) - Math.Min(idleBg.Value.R, Math.Min(idleBg.Value.G, idleBg.Value.B)) <= 18
+                    && Math.Max(idleBg.Value.R, Math.Max(idleBg.Value.G, idleBg.Value.B)) <= 62);
             Assert("01_IdleCompact", idleW <= 198 && !flyout.IsFlyoutOpen, $"idleWidth={idleW:F0}, flyoutOpen={flyout.IsFlyoutOpen}");
+            Assert("01b_IdleNeutralCalmSurface", idleBgNeutral && !island.IsBottomBarVisible && !island.IsMotionActive,
+                $"bg={idleBg}, bottomBar={island.IsBottomBarVisible}, motion={island.IsMotionActive} (must be neutral dark/seamless, zero glowing bar, zero motion!)");
             CaptureComposite(Path.Combine(outDir, "e2e_01_idle_compact.png"), island, flyout, testTheme);
 
             // --- STEP 2: Click Island -> Instant Open + Adaptive Compact Empty Height (NO 480px void!) ---
@@ -127,7 +137,7 @@ public static class HumanE2ERunner
             Assert("04b_DeactivateClickNoBounce", !flyout.IsFlyoutOpen,
                 $"openAfterDeactivateClickRace={flyout.IsFlyoutOpen} (must stay closed!)");
 
-            // --- STEP 5: Live Agent Working -> Island Expands Automatically ---
+            // --- STEP 5: Live Agent Working -> Island Expands Calmly (STILL, Static Bar!) ---
             sessions.IngestHookEvent(new HookEventPayload
             {
                 SessionId = "e2e-agy",
@@ -144,11 +154,40 @@ public static class HumanE2ERunner
             double workingW = island.CurrentIslandRectDip.Width;
             Assert("05_AutoExpandOnWork", workingW >= 220 && !flyout.IsFlyoutOpen,
                 $"workingWidth={workingW:F0}, flyoutOpen={flyout.IsFlyoutOpen}");
-            Assert("05b_StillWhileThinking", !island.IsMotionActive,
-                $"motionWhileThinking={island.IsMotionActive} (must stay STILL while working!)");
+            Assert("05b_StillWhileThinking", !island.IsMotionActive && island.IsBottomBarVisible,
+                $"motionWhileThinking={island.IsMotionActive}, staticBar={island.IsBottomBarVisible} (must stay STILL with static calm bar!)");
             CaptureComposite(Path.Combine(outDir, "e2e_03_live_thinking_expanded.png"), island, flyout, testTheme);
 
-            // --- STEP 6: Task Done -> Tier 1 Brief Peek -> Smooth Auto-Collapse! ---
+            // --- STEP 5c: Recoverable Mid-Turn Tool Error & PostToolUse(ask_question) Must Stay Calm! ---
+            var retryPayload = LocalEventBridge.ParseIncomingPayload(
+                "{\"hookEventName\":\"PostToolUse\",\"conversationId\":\"e2e-retry\",\"error\":\"file not found\",\"toolCall\":{\"name\":\"read_file\"}}",
+                "antigravity")!;
+            sessions.IngestHookEvent(retryPayload);
+            await WaitFramesAsync(180);
+            Assert("05c_RecoverableToolErrorStaysCalm", !island.IsMotionActive && sessions.GetUnreadNotificationCount() == 0,
+                $"motion={island.IsMotionActive}, unread={sessions.GetUnreadNotificationCount()} (mid-turn retry must NOT cry wolf!)");
+            sessions.DismissSession(retryPayload.SessionId!);
+
+            // --- STEP 5d: Stop(Done) While User IS ALREADY WATCHING IDE (Foreground) -> Settles Straight to Compact Idle! ---
+            sessions.ForegroundCheckerOverride = (_, _) => true;
+            sessions.IngestHookEvent(new HookEventPayload
+            {
+                SessionId = "e2e-agy",
+                Provider = "antigravity",
+                Source = "Antigravity",
+                State = "done",
+                Headline = "Concluído",
+                Message = "Pronto em primeiro plano",
+                Project = "taskbar-agent",
+                EventTimestampUtc = DateTimeOffset.UtcNow
+            });
+            await WaitFramesAsync(280);
+            Assert("05d_ForegroundDoneZeroNoise",
+                island.CurrentIslandRectDip.Width <= 198 && !island.IsMotionActive && !island.IsBottomBarVisible && sessions.GetUnreadNotificationCount() == 0,
+                $"fgDoneWidth={island.CurrentIslandRectDip.Width:F0}, motion={island.IsMotionActive}, bar={island.IsBottomBarVisible}, unread={sessions.GetUnreadNotificationCount()} (must settle quietly to idle when user is watching IDE!)");
+            sessions.ForegroundCheckerOverride = (_, _) => false;
+
+            // --- STEP 6: Task Done in BACKGROUND -> Tier 1 Brief Peek -> Auto-Collapse -> Instant Clear on Focus Return! ---
             sessions.IngestHookEvent(new HookEventPayload
             {
                 SessionId = "e2e-agy",
@@ -169,9 +208,31 @@ public static class HumanE2ERunner
             // Wait for 3.5s peek auto-collapse timer
             await WaitFramesAsync(3900);
             double collapsedDoneW = island.CurrentIslandRectDip.Width;
-            Assert("06b_DoneAutoCollapsed", collapsedDoneW < peekW - 20 && island.CurrentDetailText == "1 aviso" && !island.IsMotionActive,
-                $"collapsedAfterPeek={collapsedDoneW:F0} < peek={peekW:F0}, detail='{island.CurrentDetailText}', motionAfterCollapse={island.IsMotionActive}");
+            Assert("06b_DoneAutoCollapsed", collapsedDoneW < peekW - 20 && island.CurrentDetailText == "1 aviso" && !island.IsMotionActive && island.IsBottomBarVisible,
+                $"collapsedAfterPeek={collapsedDoneW:F0} < peek={peekW:F0}, detail='{island.CurrentDetailText}', motion={island.IsMotionActive}, staticGreenBar={island.IsBottomBarVisible}");
             CaptureComposite(Path.Combine(outDir, "e2e_05_done_autocollapsed.png"), island, flyout, testTheme);
+
+            // Verify INSTANT auto-clear when user Alt-Tabs back to the IDE!
+            sessions.ForegroundCheckerOverride = (_, _) => true;
+            sessions.RefreshNow();
+            await WaitFramesAsync(260);
+            Assert("06c_ReturnFocusToIdeClearsDoneImmediately", sessions.GetUnreadNotificationCount() == 0 && island.CurrentIslandRectDip.Width <= 198 && !island.IsBottomBarVisible,
+                $"unreadAfterReturn={sessions.GetUnreadNotificationCount()}, width={island.CurrentIslandRectDip.Width:F0}, bottomBar={island.IsBottomBarVisible}");
+            sessions.ForegroundCheckerOverride = (_, _) => false;
+
+            // Re-seed 1 collapsed background Done alert for Flyout inspection steps 7-10
+            sessions.IngestHookEvent(new HookEventPayload
+            {
+                SessionId = "e2e-agy",
+                Provider = "antigravity",
+                Source = "Antigravity",
+                State = "done",
+                Headline = "Concluído",
+                Message = "Pronto para o próximo prompt",
+                Project = "taskbar-agent",
+                EventTimestampUtc = DateTimeOffset.UtcNow
+            });
+            await WaitFramesAsync(200);
 
             // --- STEP 7: Open Flyout with 1 Alert -> Tight Adaptive Card Height ---
             island.SimulateUserClick();
@@ -199,8 +260,8 @@ public static class HumanE2ERunner
                 $"twoAlertHeight={twoAlertH:F0}px (grew from {oneAlertH:F0}px)");
             Assert("08b_ChatAppearsWhenCliActive", flyout.IsChatTabVisible,
                 $"chatTabVisibleWithActiveClaude={flyout.IsChatTabVisible}");
-            Assert("08c_MotionOnActionNeeded", island.IsMotionActive,
-                $"motionOnWaitingInput={island.IsMotionActive} (must animate when action is needed!)");
+            Assert("08c_MotionStopsWhileFlyoutOpen", !island.IsMotionActive,
+                $"motionWhileFlyoutOpen={island.IsMotionActive} (must pause shimmer while user is reading flyout!)");
             CaptureComposite(Path.Combine(outDir, "e2e_07_flyout_2_alerts_approval.png"), island, flyout, testTheme);
 
             // --- STEP 9: Switch to Chat & Settings Tabs -> Adaptive Heights ---
@@ -232,13 +293,27 @@ public static class HumanE2ERunner
                 $"afterDismiss={afterDismissH:F0}px < before={twoAlertH:F0}px");
 
             flyout.HandleEscapeKey();
-            await WaitFramesAsync(140);
+            await WaitFramesAsync(160);
             Assert("10b_EscapeClosesFlyout", !flyout.IsFlyoutOpen, $"openAfterEsc={flyout.IsFlyoutOpen}");
+            Assert("10b2_UrgentMotionResumesWhenFlyoutClosed", island.IsMotionActive && island.CurrentIslandRectDip.Width >= 250,
+                $"motionAfterCloseWithUnreadApproval={island.IsMotionActive}, width={island.CurrentIslandRectDip.Width:F0}");
+
+            // Verify Fatal Stop(ERROR) raises urgent animated red alert & expands to 268px
+            sessions.DismissAllNotifications();
+            await WaitFramesAsync(180);
+            var fatalPayload = LocalEventBridge.ParseIncomingPayload(
+                "{\"hookEventName\":\"Stop\",\"conversationId\":\"e2e-fatal\",\"terminationReason\":\"ERROR\",\"error\":\"Compilação falhou com 2 erros\"}",
+                "antigravity")!;
+            sessions.IngestHookEvent(fatalPayload);
+            await WaitFramesAsync(280);
+            Assert("10b3_FatalStopErrorAnimatesUrgently", island.IsMotionActive && island.CurrentIslandRectDip.Width >= 250,
+                $"fatalMotion={island.IsMotionActive}, fatalWidth={island.CurrentIslandRectDip.Width:F0}");
+            CaptureComposite(Path.Combine(outDir, "e2e_11_fatal_error_urgent.png"), island, flyout, testTheme);
 
             sessions.DismissAllNotifications();
             await WaitFramesAsync(280);
-            Assert("10c_ClearReturnsCompactIdle", island.CurrentIslandRectDip.Width <= 198,
-                $"finalWidth={island.CurrentIslandRectDip.Width:F0}");
+            Assert("10c_ClearReturnsCompactIdle", island.CurrentIslandRectDip.Width <= 198 && !island.IsMotionActive && !island.IsBottomBarVisible,
+                $"finalWidth={island.CurrentIslandRectDip.Width:F0}, motion={island.IsMotionActive}, bottomBar={island.IsBottomBarVisible}");
 
             // --- STEP 11: WCAG 1.4.13 Hover-Intent & Post-Dismiss Hover Latch ---
             settings.Current.OpenOnHover = true;

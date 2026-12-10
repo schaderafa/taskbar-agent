@@ -22,6 +22,7 @@ public sealed class LocalEventBridge : IDisposable
 
     private HttpListener? _listener;
     private FileSystemWatcher? _inboxWatcher;
+    private System.Threading.Timer? _inboxPollTimer;
     private readonly SemaphoreSlim _inboxDrainLock = new(1, 1);
     private CancellationTokenSource? _cts;
     private Task? _listenTask;
@@ -68,6 +69,8 @@ public sealed class LocalEventBridge : IDisposable
     public void Stop()
     {
         IsRunning = false;
+        try { _inboxPollTimer?.Dispose(); } catch { }
+        _inboxPollTimer = null;
         try { _inboxWatcher?.Dispose(); } catch { }
         _inboxWatcher = null;
         try { _cts?.Cancel(); } catch { }
@@ -83,13 +86,27 @@ public sealed class LocalEventBridge : IDisposable
         try
         {
             Directory.CreateDirectory(InboxDirectory);
-            _inboxWatcher = new FileSystemWatcher(InboxDirectory, "*.json")
+            // Filter="*" avoids the Windows FSW quirk where .tmp -> .json renames can miss "*.json" filters
+            _inboxWatcher = new FileSystemWatcher(InboxDirectory, "*")
             {
                 NotifyFilter = NotifyFilters.FileName | NotifyFilters.CreationTime | NotifyFilters.LastWrite,
                 EnableRaisingEvents = true
             };
-            _inboxWatcher.Created += (_, _) => _ = Task.Run(() => DrainInboxQueueAsync(purgeStale: false));
-            _inboxWatcher.Renamed += (_, _) => _ = Task.Run(() => DrainInboxQueueAsync(purgeStale: false));
+            void OnInboxFsEvent(string fullPath)
+            {
+                if (fullPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                    _ = Task.Run(() => DrainInboxQueueAsync(purgeStale: false));
+            }
+            _inboxWatcher.Created += (_, e) => OnInboxFsEvent(e.FullPath);
+            _inboxWatcher.Renamed += (_, e) => OnInboxFsEvent(e.FullPath);
+            _inboxWatcher.Changed += (_, e) => OnInboxFsEvent(e.FullPath);
+
+            // Lightweight safety-net poll guarantees zero missed inbox events even if FSW drops a notification
+            _inboxPollTimer = new System.Threading.Timer(
+                _ => _ = Task.Run(() => DrainInboxQueueAsync(purgeStale: false)),
+                null,
+                TimeSpan.FromMilliseconds(250),
+                TimeSpan.FromMilliseconds(1200));
         }
         catch { }
     }
@@ -381,15 +398,18 @@ public sealed class LocalEventBridge : IDisposable
             case "PostToolUse":
                 if (!string.IsNullOrWhiteSpace(errorMsg))
                 {
-                    state = "error";
-                    headline = "Erro";
-                    detail = Truncate($"{FormatToolLabel(toolName)}: {errorMsg}", 60);
+                    // Mid-turn tool errors are typically self-recovered by the agent; don't cry wolf with urgent red alerts!
+                    // Only a fatal Stop (terminationReason == "ERROR") triggers a red human-attention Error alert.
+                    state = "working";
+                    headline = "Ajustando";
+                    detail = Truncate($"{FormatToolLabel(toolName)} · tentando novamente", 60);
                 }
                 else if (string.Equals(toolName, "ask_question", StringComparison.OrdinalIgnoreCase))
                 {
-                    state = "waitinginput";
-                    headline = "Pergunta!";
-                    detail = Truncate(askQuestionPrompt ?? "Antigravity aguarda sua resposta", 60);
+                    // PostToolUse runs AFTER the user already answered ask_question — never raise a stale "Pergunta!" alert!
+                    state = "thinking";
+                    headline = "Pensando";
+                    detail = "Processando resposta...";
                 }
                 else if (string.Equals(toolName, "update_focus", StringComparison.OrdinalIgnoreCase))
                 {
@@ -542,8 +562,8 @@ public sealed class LocalEventBridge : IDisposable
             case "AfterAgent":
             case "agent-turn-complete":
                 state = "done";
-                headline = "Pronto";
-                detail = string.IsNullOrWhiteSpace(msg) ? "Aguardando prompt" : Truncate(msg, 56);
+                headline = "Concluído";
+                detail = string.IsNullOrWhiteSpace(msg) ? "Pronto para o próximo prompt" : Truncate(msg, 56);
                 break;
 
             case "SessionStart":
@@ -622,7 +642,7 @@ public sealed class LocalEventBridge : IDisposable
             string id = $"{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}_{Guid.NewGuid():N}";
             string tmp = Path.Combine(InboxDirectory, id + ".tmp");
             string dst = Path.Combine(InboxDirectory, id + ".json");
-            File.WriteAllText(tmp, rawJson);
+            File.WriteAllText(tmp, rawJson, new UTF8Encoding(false));
             File.Move(tmp, dst, overwrite: true);
         }
         catch { }

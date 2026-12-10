@@ -105,6 +105,7 @@ public partial class MascotView : System.Windows.Controls.UserControl
         else
         {
             if (_animTimer.IsEnabled) _animTimer.Stop();
+            ResetAnimationTransforms();
         }
     }
 
@@ -349,6 +350,9 @@ public partial class MascotView : System.Windows.Controls.UserControl
         {
             StatusBadgeBorder.Visibility = Visibility.Collapsed;
         }
+
+        if (!Animate)
+            ResetAnimationTransforms();
     }
 
     private void OnAnimationTick(object? sender, EventArgs e)
@@ -357,11 +361,12 @@ public partial class MascotView : System.Windows.Controls.UserControl
         _blinkCounter++;
 
         bool isActive = AgentState is AgentState.Working or AgentState.Thinking or AgentState.RunningTool;
-        bool isWaiting = AgentState == AgentState.WaitingInput;
+        bool isUrgent = AgentState is AgentState.WaitingInput or AgentState.Error;
+        bool isDone = AgentState == AgentState.Done;
         var brand = EffectiveBrand;
 
-        if (isWaiting && ShowStatusDot)
-            StatusBadgeBorder.Opacity = 0.55 + 0.45 * Math.Sin(_tick * 2.2);
+        if (isUrgent && ShowStatusDot)
+            StatusBadgeBorder.Opacity = 0.50 + 0.50 * Math.Sin(_tick * 2.4);
         else
             StatusBadgeBorder.Opacity = 1.0;
 
@@ -384,9 +389,9 @@ public partial class MascotView : System.Windows.Controls.UserControl
                     ClaudeLeg3.Height = wave > 0 ? 4.4 : 2.8;
                     ClaudeLeg4.Height = wave > 0 ? 2.8 : 4.4;
                 }
-                else if (isWaiting)
+                else if (isUrgent || isDone)
                 {
-                    ClaudeBounce.Y = Math.Sin(_tick * 1.4) * 1.1;
+                    ClaudeBounce.Y = -Math.Abs(Math.Sin(_tick * 1.8)) * 1.2;
                     ResetClaudeLegs();
                 }
                 else
@@ -406,9 +411,9 @@ public partial class MascotView : System.Windows.Controls.UserControl
                     ClaudeAppScale.ScaleX = s;
                     ClaudeAppScale.ScaleY = s;
                 }
-                else if (isWaiting)
+                else if (isUrgent || isDone)
                 {
-                    double s = 0.96 + 0.06 * Math.Sin(_tick * 1.6);
+                    double s = 0.95 + 0.08 * Math.Sin(_tick * 1.8);
                     ClaudeAppScale.ScaleX = s;
                     ClaudeAppScale.ScaleY = s;
                 }
@@ -433,11 +438,12 @@ public partial class MascotView : System.Windows.Controls.UserControl
                     GeminiScale.ScaleY = s;
                     GeminiSubStar.Opacity = 0.45 + 0.55 * Math.Abs(Math.Sin(_tick * 1.8));
                 }
-                else if (isWaiting)
+                else if (isUrgent || isDone)
                 {
-                    double s = 0.95 + 0.08 * Math.Sin(_tick * 1.6);
+                    double s = 0.94 + 0.09 * Math.Sin(_tick * 1.8);
                     GeminiScale.ScaleX = s;
                     GeminiScale.ScaleY = s;
+                    GeminiSubStar.Opacity = 0.55 + 0.45 * Math.Abs(Math.Sin(_tick * 1.8));
                 }
                 else
                 {
@@ -457,10 +463,10 @@ public partial class MascotView : System.Windows.Controls.UserControl
                     AntigravityFloat.Y = Math.Sin(_tick * 2.1) * 1.5;
                     AntigravityOrb.Opacity = 0.55 + 0.45 * Math.Sin(_tick * 2.6);
                 }
-                else if (isWaiting)
+                else if (isUrgent || isDone)
                 {
-                    AntigravityFloat.Y = Math.Sin(_tick * 1.3) * 1.0;
-                    AntigravityOrb.Opacity = 0.95;
+                    AntigravityFloat.Y = Math.Sin(_tick * 1.9) * 1.25;
+                    AntigravityOrb.Opacity = 0.60 + 0.40 * Math.Sin(_tick * 2.4);
                 }
                 else
                 {
@@ -475,8 +481,8 @@ public partial class MascotView : System.Windows.Controls.UserControl
             {
                 if (isActive)
                     ChatGptRotate.Angle = (_tick * 30.0) % 360.0;
-                else if (isWaiting)
-                    ChatGptRotate.Angle = Math.Sin(_tick * 1.1) * 12.0;
+                else if (isUrgent || isDone)
+                    ChatGptRotate.Angle = Math.Sin(_tick * 1.4) * 14.0;
                 else
                     ChatGptRotate.Angle = 0;
                 break;
@@ -491,11 +497,12 @@ public partial class MascotView : System.Windows.Controls.UserControl
                     CodexScale.ScaleX = s;
                     CodexScale.ScaleY = s;
                 }
-                else if (isWaiting)
+                else if (isUrgent || isDone)
                 {
-                    CodexCursor.Opacity = 0.55 + 0.45 * Math.Sin(_tick * 2.0);
-                    CodexScale.ScaleX = 1.0;
-                    CodexScale.ScaleY = 1.0;
+                    CodexCursor.Opacity = 0.50 + 0.50 * Math.Sin(_tick * 2.2);
+                    double s = 0.96 + 0.05 * Math.Sin(_tick * 1.8);
+                    CodexScale.ScaleX = s;
+                    CodexScale.ScaleY = s;
                 }
                 else
                 {
@@ -513,7 +520,7 @@ public partial class MascotView : System.Windows.Controls.UserControl
                 CopilotEyeR.Height = blinking ? 0.7 : 3.2;
                 Canvas.SetTop(CopilotEyeL, blinking ? 10.2 : 9.0);
                 Canvas.SetTop(CopilotEyeR, blinking ? 10.2 : 9.0);
-                CopilotFloat.Y = isActive ? Math.Sin(_tick * 2.0) * 1.1 : Math.Sin(_tick * 0.5) * 0.35;
+                CopilotFloat.Y = (isActive || isUrgent || isDone) ? Math.Sin(_tick * 2.0) * 1.1 : Math.Sin(_tick * 0.5) * 0.35;
                 break;
             }
 
@@ -522,13 +529,13 @@ public partial class MascotView : System.Windows.Controls.UserControl
                 bool blinking = (_blinkCounter % 76) is >= 72 and <= 74;
                 GodotPupilL.Opacity = blinking ? 0.15 : 1.0;
                 GodotPupilR.Opacity = blinking ? 0.15 : 1.0;
-                GodotBounce.Y = isActive ? -Math.Abs(Math.Sin(_tick * 2.2)) * 1.2 : Math.Sin(_tick * 0.45) * 0.35;
+                GodotBounce.Y = (isActive || isUrgent || isDone) ? -Math.Abs(Math.Sin(_tick * 2.2)) * 1.2 : Math.Sin(_tick * 0.45) * 0.35;
                 break;
             }
 
             case BrandKind.Windsurf:
             {
-                WindsurfShift.X = isActive ? Math.Sin(_tick * 2.2) * 1.1 : 0;
+                WindsurfShift.X = (isActive || isUrgent || isDone) ? Math.Sin(_tick * 2.2) * 1.1 : 0;
                 break;
             }
 
@@ -536,8 +543,8 @@ public partial class MascotView : System.Windows.Controls.UserControl
             {
                 if (isActive)
                     TermCursor.Opacity = ((int)(_tick * 2.5) % 2) == 0 ? 1.0 : 0.22;
-                else if (isWaiting)
-                    TermCursor.Opacity = 0.55 + 0.45 * Math.Sin(_tick * 2.0);
+                else if (isUrgent || isDone)
+                    TermCursor.Opacity = 0.50 + 0.50 * Math.Sin(_tick * 2.2);
                 else
                     TermCursor.Opacity = ((int)(_tick * 0.8) % 2) == 0 ? 0.95 : 0.45;
                 break;
@@ -545,7 +552,7 @@ public partial class MascotView : System.Windows.Controls.UserControl
 
             case BrandKind.VsCode:
             {
-                double s = isActive ? 0.96 + 0.05 * Math.Sin(_tick * 2.0) : 1.0;
+                double s = (isActive || isUrgent || isDone) ? 0.95 + 0.06 * Math.Sin(_tick * 2.0) : 1.0;
                 VsCodeScale.ScaleX = s;
                 VsCodeScale.ScaleY = s;
                 break;
@@ -553,12 +560,63 @@ public partial class MascotView : System.Windows.Controls.UserControl
 
             case BrandKind.Cursor:
             {
-                double s = isActive ? 0.96 + 0.05 * Math.Sin(_tick * 2.0) : 1.0;
+                double s = (isActive || isUrgent || isDone) ? 0.95 + 0.06 * Math.Sin(_tick * 2.0) : 1.0;
                 CursorScale.ScaleX = s;
                 CursorScale.ScaleY = s;
                 break;
             }
         }
+    }
+
+    private void ResetAnimationTransforms()
+    {
+        _tick = 0;
+        _blinkCounter = 0;
+        StatusBadgeBorder.Opacity = 1.0;
+
+        ClaudeBounce.Y = 0;
+        ClaudeEyeL.Height = 2.5;
+        ClaudeEyeR.Height = 2.5;
+        Canvas.SetTop(ClaudeEyeL, 6.0);
+        Canvas.SetTop(ClaudeEyeR, 6.0);
+        ResetClaudeLegs();
+
+        ClaudeAppRotate.Angle = 0;
+        ClaudeAppScale.ScaleX = 1.0;
+        ClaudeAppScale.ScaleY = 1.0;
+
+        GeminiRotate.Angle = 0;
+        GeminiScale.ScaleX = 1.0;
+        GeminiScale.ScaleY = 1.0;
+        GeminiSubStar.Opacity = 0.85;
+
+        AntigravityFloat.Y = 0;
+        AntigravityOrb.Opacity = 1.0;
+
+        ChatGptRotate.Angle = 0;
+
+        CodexCursor.Opacity = 1.0;
+        CodexScale.ScaleX = 1.0;
+        CodexScale.ScaleY = 1.0;
+
+        CopilotFloat.Y = 0;
+        CopilotEyeL.Height = 3.2;
+        CopilotEyeR.Height = 3.2;
+        Canvas.SetTop(CopilotEyeL, 9.0);
+        Canvas.SetTop(CopilotEyeR, 9.0);
+
+        GodotBounce.Y = 0;
+        GodotPupilL.Opacity = 1.0;
+        GodotPupilR.Opacity = 1.0;
+
+        WindsurfShift.X = 0;
+        TermCursor.Opacity = 1.0;
+
+        VsCodeScale.ScaleX = 1.0;
+        VsCodeScale.ScaleY = 1.0;
+
+        CursorScale.ScaleX = 1.0;
+        CursorScale.ScaleY = 1.0;
     }
 
     private void ResetClaudeLegs()

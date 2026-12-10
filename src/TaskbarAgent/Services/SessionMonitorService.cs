@@ -48,6 +48,11 @@ public sealed class SessionMonitorService : IDisposable
 
     public event Action? StateChanged;
 
+    /// <summary>
+    /// Optional foreground detector override for deterministic automated testing of background vs foreground alert rules.
+    /// </summary>
+    public Func<ProviderKind, nint, bool>? ForegroundCheckerOverride { get; set; }
+
     public SessionMonitorService(SettingsService settings)
     {
         _settings = settings;
@@ -194,7 +199,7 @@ public sealed class SessionMonitorService : IDisposable
     {
         if (_disposed) return;
         long nowMs = Environment.TickCount64;
-        if (nowMs - Interlocked.Read(ref _lastFgNudgeTickMs) < 250) return;
+        if (nowMs - Interlocked.Read(ref _lastFgNudgeTickMs) < 80) return;
         Interlocked.Exchange(ref _lastFgNudgeTickMs, nowMs);
         _ = Task.Run(RefreshNow);
     }
@@ -264,6 +269,19 @@ public sealed class SessionMonitorService : IDisposable
         // Enforce monotonic timestamp order so a late PostInvocation/PreToolUse can NEVER overwrite a newer Stop
         if (prior is not null && prior.LastEventTimestampUtc > DateTimeOffset.MinValue && eventTs < prior.LastEventTimestampUtc)
             return;
+
+        bool isDemoPulse = string.Equals(id, "demo-onboarding-pulse", StringComparison.OrdinalIgnoreCase);
+        bool userAlreadyWatching = !isDemoPulse && IsProviderCurrentlyForeground(provider, prior?.WindowHandle ?? nint.Zero);
+
+        // Calm-Tech core rule: if the user is ALREADY focused directly inside this IDE watching it finish,
+        // do NOT fire a distracting Done animation, chime, or unread "1 aviso" badge — settle quietly to compact idle!
+        if (state == AgentState.Done && userAlreadyWatching)
+        {
+            _hookSessions.TryRemove(id, out _);
+            ApplyInstantSnapshotRemoval(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase));
+            _ = Task.Run(RefreshNow);
+            return;
+        }
 
         var projectName = !string.IsNullOrWhiteSpace(payload.Project)
             ? payload.Project!
@@ -335,7 +353,7 @@ public sealed class SessionMonitorService : IDisposable
 
         var prevState = prior?.State ?? AgentState.Ready;
         var elapsed = prior is not null ? now - prior.StartedWorkingAt : TimeSpan.Zero;
-        if (!_settings.Current.SilentMode)
+        if (!_settings.Current.SilentMode && !userAlreadyWatching)
             SoundService.NotifyTransition(prevState, state, elapsed, _settings.Current.EnableSubtleSounds);
 
         ApplyInstantSnapshotUpsert(session);
@@ -570,12 +588,11 @@ public sealed class SessionMonitorService : IDisposable
                     continue;
                 }
 
-                // Auto-clear Done alerts once the user returns focus to that IDE/terminal or after 5m
+                // Auto-clear Done alerts IMMEDIATELY once the user returns focus to that IDE/terminal (or after 5m)
                 if (s.State == AgentState.Done)
                 {
-                    bool userReturnedToWindow = s.WindowHandle != nint.Zero
-                        && fgHwnd == s.WindowHandle
-                        && (now - s.UpdatedAt) > TimeSpan.FromSeconds(3.5);
+                    bool isDemo = string.Equals(s.Id, "demo-onboarding-pulse", StringComparison.OrdinalIgnoreCase);
+                    bool userReturnedToWindow = !isDemo && IsProviderCurrentlyForeground(s.Provider, s.WindowHandle);
                     if (userReturnedToWindow || now - s.UpdatedAt > TimeSpan.FromMinutes(5))
                     {
                         _hookSessions.TryRemove(kv.Key, out _);
@@ -1345,6 +1362,55 @@ public sealed class SessionMonitorService : IDisposable
             Headline = "Pronto",
             Detail = openProj is not null ? openProj.Name : "Sem avisos"
         };
+    }
+
+    private bool IsProviderCurrentlyForeground(ProviderKind provider, nint knownWindowHandle)
+    {
+        if (ForegroundCheckerOverride is not null)
+            return ForegroundCheckerOverride(provider, knownWindowHandle);
+
+        try
+        {
+            var fg = Win32Native.GetForegroundWindow();
+            if (fg == nint.Zero) return false;
+            if (knownWindowHandle != nint.Zero && fg == knownWindowHandle) return true;
+
+            Win32Native.GetWindowThreadProcessId(fg, out uint pid);
+            if (pid == 0) return false;
+
+            string procName;
+            try
+            {
+                using var proc = Process.GetProcessById((int)pid);
+                procName = proc.ProcessName;
+            }
+            catch
+            {
+                return false;
+            }
+
+            if (provider == ProviderKind.Antigravity)
+                return procName.Equals("Antigravity", StringComparison.OrdinalIgnoreCase);
+
+            if (provider == ProviderKind.ChatGpt)
+                return procName.Equals("ChatGPT", StringComparison.OrdinalIgnoreCase);
+
+            if (provider == ProviderKind.Claude)
+            {
+                if (procName.Equals("Claude", StringComparison.OrdinalIgnoreCase)) return true;
+                if (procName is "WindowsTerminal" or "pwsh" or "powershell")
+                    return Win32Native.GetWindowTitle(fg).Contains("claude", StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (provider == ProviderKind.Gemini && procName is "WindowsTerminal" or "pwsh" or "powershell")
+                return Win32Native.GetWindowTitle(fg).Contains("gemini", StringComparison.OrdinalIgnoreCase);
+
+            if (provider == ProviderKind.Codex && procName is "WindowsTerminal" or "pwsh" or "powershell")
+                return Win32Native.GetWindowTitle(fg).Contains("codex", StringComparison.OrdinalIgnoreCase);
+        }
+        catch { }
+
+        return false;
     }
 
     private static string FormatCompactDuration(TimeSpan elapsed)

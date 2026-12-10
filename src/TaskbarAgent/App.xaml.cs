@@ -120,6 +120,7 @@ public partial class App : System.Windows.Application
         _island = new IslandWindow(_settings!, _theme, _anchor!, _sessions!);
         _flyout = new FlyoutWindow(_settings!, _theme, _anchor!, _sessions!, _launcher!, _chat!, _hooks!, _notifications!, _updates!);
         _flyout.IsTriggerHovered = () => _island.IsPointerInsideIsland;
+        _island.IsChatAvailable = () => _launcher!.GetActiveChatProviders(_sessions!.GetSessions()).Count > 0;
 
         _island.IslandClicked += ToggleFlyout;
         _island.IslandHoverTriggered += () => OpenFlyout(null, openedByHover: true);
@@ -283,6 +284,7 @@ public partial class App : System.Windows.Application
         {
             int testPort = FindFreeLocalPort();
             InitializeCoreServices(startBridge: false);
+            _sessions!.ForegroundCheckerOverride = (_, _) => false;
             bool started = _bridge!.Start(testPort);
             log.Add($"Bridge started on :{testPort} => {started}");
             if (!started) return 2;
@@ -313,8 +315,21 @@ public partial class App : System.Windows.Application
                 "claude",
                 testPort);
 
+            // PostToolUse(ask_question) fires AFTER user already answered -> MUST be calm Thinking, NOT stale WaitingInput!
             bool sent5 = await LocalEventBridge.SendRawHookAsync(
                 JsonSerializer.Serialize(new { hookEventName = "PostToolUse", conversationId = "selftest-ask-001", toolCall = new { name = "ask_question", args = new { questions = new[] { new { question = "Aplicar migração agora?" } } } } }),
+                "antigravity",
+                testPort);
+
+            // Mid-turn recoverable PostToolUse error -> MUST stay calm Working ("Ajustando"), NOT screaming red Error!
+            bool sent6 = await LocalEventBridge.SendRawHookAsync(
+                JsonSerializer.Serialize(new { hookEventName = "PostToolUse", conversationId = "selftest-retry-001", error = "file does not exist", toolCall = new { name = "read_file" } }),
+                "antigravity",
+                testPort);
+
+            // Fatal Stop (ERROR) -> MUST raise urgent red Error alert!
+            bool sent7 = await LocalEventBridge.SendRawHookAsync(
+                JsonSerializer.Serialize(new { hookEventName = "Stop", conversationId = "selftest-fatal-001", terminationReason = "ERROR", error = "Falha crítica na execução" }),
                 "antigravity",
                 testPort);
 
@@ -329,15 +344,40 @@ public partial class App : System.Windows.Application
                 project = "taskbar-agent"
             }));
 
-            await Task.Delay(320);
+            await Task.Delay(340);
             var sessions = _sessions!.GetSessions();
             bool hasClaude = sessions.Any(s => s.Id == "selftest-claude" && s.State == AgentState.Working);
             bool hasGemini = sessions.Any(s => s.Id == "selftest-gemini" && s.Provider == ProviderKind.Gemini);
-            bool hasAgy = sessions.Any(s => s.Provider == ProviderKind.Antigravity && s.State == AgentState.Thinking);
+            bool hasAgy = sessions.Any(s => s.Id == "agy-selftest-agy" && s.Provider == ProviderKind.Antigravity && s.State == AgentState.Thinking);
             bool hasPerm = sessions.Any(s => s.Id == "selftest-perm" && s.State == AgentState.WaitingInput);
-            bool hasAsk = sessions.Any(s => s.Provider == ProviderKind.Antigravity && s.State == AgentState.WaitingInput && s.Detail.Contains("migração"));
+            bool askNotStale = sessions.Any(s => s.Id == "agy-selftest-ask" && s.State == AgentState.Thinking && !s.IsUrgentAlert);
+            bool retryNotFatal = sessions.Any(s => s.Id == "agy-selftest-ret" && s.State == AgentState.Working && !s.IsUrgentAlert);
+            bool fatalIsError = sessions.Any(s => s.Id == "agy-selftest-fat" && s.State == AgentState.Error && s.IsUrgentAlert);
             bool hasInbox = sessions.Any(s => s.Id == "selftest-inbox" && s.Provider == ProviderKind.Codex);
-            bool unreadOk = _sessions.GetUnreadNotificationCount() >= 2;
+            bool unreadOk = _sessions.GetUnreadNotificationCount() >= 2; // perm + fatal error
+
+            // Verify foreground calm rule: Done while user IS watching IDE must settle quietly (0 unread, removed!)
+            _sessions.ForegroundCheckerOverride = (_, _) => true;
+            _sessions.IngestHookEvent(new HookEventPayload
+            {
+                SessionId = "selftest-fg-done",
+                Provider = "antigravity",
+                State = "done",
+                Headline = "Concluído",
+                Message = "Silencioso em primeiro plano",
+                EventTimestampUtc = DateTimeOffset.UtcNow
+            });
+            bool fgDoneQuiet = !_sessions.GetSessions().Any(s => s.Id == "selftest-fg-done");
+            _sessions.ForegroundCheckerOverride = (_, _) => false;
+
+            // Verify sampled taskbar color guard rejects brown (#644A23), bright orange, mismatched themes
+            bool colorGuardOk =
+                TaskbarAnchorService.ValidateSampledTaskbarColor(System.Windows.Media.Color.FromRgb(0x64, 0x4A, 0x23), isDark: true, allowColoredTaskbar: false) is null
+                && TaskbarAnchorService.ValidateSampledTaskbarColor(System.Windows.Media.Color.FromRgb(0xFF, 0x88, 0x00), isDark: true, allowColoredTaskbar: false) is null
+                && TaskbarAnchorService.ValidateSampledTaskbarColor(System.Windows.Media.Color.FromRgb(0xFF, 0xFF, 0xFF), isDark: true, allowColoredTaskbar: false) is null
+                && TaskbarAnchorService.ValidateSampledTaskbarColor(System.Windows.Media.Color.FromRgb(0x12, 0x12, 0x12), isDark: false, allowColoredTaskbar: false) is null
+                && TaskbarAnchorService.ValidateSampledTaskbarColor(System.Windows.Media.Color.FromRgb(0x10, 0x10, 0x10), isDark: true, allowColoredTaskbar: false) is not null
+                && TaskbarAnchorService.ValidateSampledTaskbarColor(System.Windows.Media.Color.FromRgb(0xEE, 0xEE, 0xEE), isDark: false, allowColoredTaskbar: false) is not null;
 
             // Verify PEB CurrentDirectory reader on current process
             var ownCwd = TaskbarAgent.Native.Win32Native.TryGetProcessCurrentDirectory(Environment.ProcessId);
@@ -420,8 +460,9 @@ public partial class App : System.Windows.Application
             var tools = _launcher!.GetTools(forceRefresh: true);
             var projects = _sessions.GetProjects();
 
-            log.Add($"Event send: direct={sent1}, gemini={sent2}, agy={sent3}, perm={sent4}, ask={sent5} | sessions: claude={hasClaude}, gemini={hasGemini}, agy={hasAgy}, perm={hasPerm}, ask={hasAsk}, inbox={hasInbox}");
-            log.Add($"Popup center checks: unread={unreadOk}, dismiss={dismissOk}, orderGuard={orderOk}, pebCwd={pebCwdOk} ({ownCwd})");
+            log.Add($"Event send: direct={sent1}, gemini={sent2}, agy={sent3}, perm={sent4}, ask={sent5}, retry={sent6}, fatal={sent7}");
+            log.Add($"Sessions: claude={hasClaude}, gemini={hasGemini}, agy={hasAgy}, perm={hasPerm}, askCalm={askNotStale}, retryCalm={retryNotFatal}, fatalErr={fatalIsError}, inbox={hasInbox}");
+            log.Add($"Calm-Tech checks: fgDoneQuiet={fgDoneQuiet}, colorGuard={colorGuardOk}, unread={unreadOk}, dismiss={dismissOk}, orderGuard={orderOk}, pebCwd={pebCwdOk} ({ownCwd})");
             log.Add($"Product checks: updateSemVer={verOk}, notifFilter={notifFilterOk}, version={UpdateService.CurrentVersionString}");
             log.Add($"HookManager Claude roundtrip: install={hOk}, preserves={preservesOriginal}, uninstall={uOk}, clean={cleanlyRemoved}");
             log.Add($"HookManager Antigravity roundtrip: install={agyOk}, valid={agyValid}, uninstall={agyUnOk}, clean={agyCleaned}");
@@ -433,9 +474,9 @@ public partial class App : System.Windows.Application
             var reportPath = Path.Combine(AppContext.BaseDirectory, "selftest_report.txt");
             File.WriteAllLines(reportPath, log);
 
-            bool allPass = sent1 && sent2 && sent3 && sent4 && sent5
-                && hasClaude && hasGemini && hasAgy && hasPerm && hasAsk && hasInbox
-                && unreadOk && dismissOk && orderOk && pebCwdOk
+            bool allPass = sent1 && sent2 && sent3 && sent4 && sent5 && sent6 && sent7
+                && hasClaude && hasGemini && hasAgy && hasPerm && askNotStale && retryNotFatal && fatalIsError && hasInbox
+                && fgDoneQuiet && colorGuardOk && unreadOk && dismissOk && orderOk && pebCwdOk
                 && verOk && notifFilterOk
                 && hOk && preservesOriginal && uOk && cleanlyRemoved
                 && agyOk && agyValid && agyUnOk && agyCleaned

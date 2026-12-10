@@ -79,6 +79,9 @@ public partial class IslandWindow : Window
     public bool IsPointerInsideIsland => _isHovered;
     public string CurrentDetailText => HDetailText.Text;
     public bool IsMotionActive => _shimmerTimer.IsEnabled;
+    public bool IsBottomBarVisible => Win10BottomBar.Visibility == Visibility.Visible;
+    public MediaColor? CurrentSurfaceBackgroundColor => (IslandSurface.Background as SolidColorBrush)?.Color;
+    public Func<bool>? IsChatAvailable { get; set; }
 
     public IslandWindow(
         SettingsService settings,
@@ -129,16 +132,18 @@ public partial class IslandWindow : Window
         _elapsedTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _elapsedTimer.Tick += (_, _) => UpdateElapsedLabel();
 
-        // Auto-collapse Tier 1 completion peeks back to compact pill after 3.5s (pauses if hovered per WCAG 1.4.13)
+        // Auto-collapse Tier 1 completion peeks back to compact pill after 3.5s (pauses width shrink if hovered per WCAG 1.4.13)
         _peekCollapseTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _peekCollapseTimer.Tick += (_, _) =>
         {
-            if (_isHovered || _isFlyoutOpen) return;
             if (!_currentSession.PeekUntilUtc.HasValue || DateTimeOffset.UtcNow >= _currentSession.PeekUntilUtc.Value)
             {
+                // Always stop sweeping motion once peek expires (even if pointer happens to rest on island)
+                SyncMotionState();
+                if (_isHovered || _isFlyoutOpen) return;
+
                 _peekCollapseTimer.Stop();
                 RenderSessionText(_currentSession, _sessionCount);
-                SyncMotionState();
                 ApplyBounds(animate: true);
                 UpdateSurfaceAppearance();
             }
@@ -200,6 +205,7 @@ public partial class IslandWindow : Window
             VerifyHoverStateFromCursor();
         }
 
+        SyncMotionState();
         UpdateSurfaceAppearance();
     }
 
@@ -490,13 +496,14 @@ public partial class IslandWindow : Window
     }
 
     /// <summary>
-    /// Inverted Calm-Tech Motion: completely STILL while idle or thinking/working (never hijacks peripheral vision!),
+    /// Inverted Calm-Tech Motion: completely STILL while idle, thinking/working, or while Flyout is open,
     /// and animates gently ONLY when user action is needed (WaitingInput / Error) or during the brief Done arrival peek.
     /// </summary>
     private void SyncMotionState()
     {
-        bool shouldAnimate = _currentSession.IsUrgentAlert
-            || (IsCurrentlyPeeking(_currentSession) && !_settings.Current.SilentMode);
+        bool shouldAnimate = !_isFlyoutOpen
+            && (_currentSession.IsUrgentAlert
+                || (IsCurrentlyPeeking(_currentSession) && !_settings.Current.SilentMode));
 
         HorizontalMascot.Animate = shouldAnimate && !_currentGeometry.IsVertical;
         VerticalMascot.Animate = shouldAnimate && _currentGeometry.IsVertical;
@@ -633,27 +640,34 @@ public partial class IslandWindow : Window
         bool isDone = _currentSession.State == AgentState.Done;
         bool isPeeking = IsCurrentlyPeeking(_currentSession);
 
-        bool opaqueWin10Cover = isWin10 && _settings.Current.CoverWeatherWidget;
-        var baseTaskbar = _currentGeometry.SampledTaskbarColor ?? theme.TaskbarSurface;
+        // Only paint opaque taskbar cover on Win10 when the Windows 10 Weather/Feeds widget is actually visible;
+        // otherwise stay seamlessly transparent when idle so the real translucent Win10 taskbar shows straight through!
+        bool opaqueWin10Cover = isWin10 && _settings.Current.CoverWeatherWidget && _currentGeometry.IsFeedsWidgetVisible;
+        var validatedSample = _currentGeometry.SampledTaskbarColor.HasValue
+            ? TaskbarAnchorService.ValidateSampledTaskbarColor(_currentGeometry.SampledTaskbarColor.Value, theme.IsDark, theme.AccentOnTaskbar)
+            : null;
+        var baseTaskbar = validatedSample ?? theme.TaskbarSurface;
 
         if (_isHovered || _isFlyoutOpen)
         {
-            IslandSurface.Background = FrozenBrush(theme.IslandHoverBackground);
+            IslandSurface.Background = FrozenBrush(isWin10 && !opaqueWin10Cover
+                ? (theme.IsDark ? MediaColor.FromArgb(0x22, 0xFF, 0xFF, 0xFF) : MediaColor.FromArgb(0x1E, 0x00, 0x00, 0x00))
+                : theme.IslandHoverBackground);
             IslandSurface.BorderBrush = isWin10
                 ? System.Windows.Media.Brushes.Transparent
                 : FrozenBrush(MediaColor.FromArgb(theme.IsDark ? (byte)0x5C : (byte)0x48, brandColor.R, brandColor.G, brandColor.B));
         }
         else if (isAttention)
         {
-            if (opaqueWin10Cover)
+            if (isWin10)
             {
-                IslandSurface.Background = FrozenBrush(BlendColor(baseTaskbar, indicatorColor, theme.IsDark ? 0.22 : 0.14));
+                IslandSurface.Background = FrozenBrush(BlendColor(baseTaskbar, indicatorColor, theme.IsDark ? 0.11 : 0.09));
                 IslandSurface.BorderBrush = System.Windows.Media.Brushes.Transparent;
             }
             else
             {
                 var baseSurface = theme.IsDark ? theme.IslandActiveBackground : MediaColor.FromRgb(0xFF, 0xFF, 0xFF);
-                IslandSurface.Background = FrozenBrush(BlendColor(baseSurface, indicatorColor, theme.IsDark ? 0.14 : 0.08));
+                IslandSurface.Background = FrozenBrush(BlendColor(baseSurface, indicatorColor, theme.IsDark ? 0.10 : 0.07));
                 IslandSurface.BorderBrush = FrozenBrush(MediaColor.FromArgb(theme.IsDark ? (byte)0x8C : (byte)0x78, indicatorColor.R, indicatorColor.G, indicatorColor.B));
             }
         }
@@ -661,7 +675,9 @@ public partial class IslandWindow : Window
         {
             IslandSurface.Background = FrozenBrush(opaqueWin10Cover
                 ? BlendColor(baseTaskbar, theme.IsDark ? MediaColor.FromRgb(0xFF, 0xFF, 0xFF) : MediaColor.FromRgb(0x00, 0x00, 0x00), 0.06)
-                : theme.IslandActiveBackground);
+                : (isWin10
+                    ? (theme.IsDark ? MediaColor.FromArgb(0x14, 0xFF, 0xFF, 0xFF) : MediaColor.FromArgb(0x14, 0x00, 0x00, 0x00))
+                    : theme.IslandActiveBackground));
             IslandSurface.BorderBrush = isWin10
                 ? System.Windows.Media.Brushes.Transparent
                 : FrozenBrush(MediaColor.FromArgb(theme.IsDark ? (byte)0x48 : (byte)0x36, brandColor.R, brandColor.G, brandColor.B));
@@ -672,16 +688,24 @@ public partial class IslandWindow : Window
             IslandSurface.BorderBrush = System.Windows.Media.Brushes.Transparent;
         }
 
-        // Static bottom rail whenever NOT actively sweeping for attention/completion-peek (calm & still while thinking!)
-        bool isSweepingMotion = isAttention || (isPeeking && !_settings.Current.SilentMode);
-        if (!_currentGeometry.IsVertical && !isSweepingMotion)
+        // Ultra-minimalist bottom rail: HIDDEN when completely idle (zero visual clutter),
+        // STATIC calm rail while working / collapsed Done / hovered / Flyout open,
+        // and replaced by sweeping ProgressTrack ONLY when urgent action is needed or during 3.5s Done peek!
+        bool isSweepingMotion = !_isFlyoutOpen && (isAttention || (isPeeking && !_settings.Current.SilentMode));
+        bool showStaticBar = !_currentGeometry.IsVertical
+            && !isSweepingMotion
+            && (_isHovered || _isFlyoutOpen || isWorking || isDone || isAttention);
+
+        if (showStaticBar)
         {
             Win10BottomBar.Visibility = Visibility.Visible;
             Win10BottomBar.Background = FrozenBrush(indicatorColor);
-            Win10BottomBar.Opacity = (_settings.Current.SilentMode && !isAttention) ? 0.35 : (isWorking ? 0.72 : 1.0);
+            Win10BottomBar.Opacity = (_settings.Current.SilentMode && !isAttention)
+                ? 0.30
+                : (isWorking ? 0.50 : 0.88);
             Win10BottomBar.CornerRadius = isWin10 ? new CornerRadius(0) : new CornerRadius(1);
             Win10BottomBar.Margin = isWin10 ? new Thickness(0) : new Thickness(0, 0, 0, 1);
-            if (isWin10 && (_isHovered || _isFlyoutOpen || isWorking || isDone))
+            if (isWin10 && (_isHovered || _isFlyoutOpen || isWorking || isDone || isAttention))
             {
                 Win10BottomBar.HorizontalAlignment = System.Windows.HorizontalAlignment.Stretch;
                 Win10BottomBar.Width = double.NaN;
@@ -689,7 +713,7 @@ public partial class IslandWindow : Window
             else
             {
                 Win10BottomBar.HorizontalAlignment = System.Windows.HorizontalAlignment.Center;
-                Win10BottomBar.Width = isDone ? 42 : 32;
+                Win10BottomBar.Width = isDone ? 42 : 34;
             }
         }
         else
@@ -983,9 +1007,12 @@ public partial class IslandWindow : Window
         toggleItem.Click += (_, _) => IslandClicked?.Invoke();
         menu.Items.Add(toggleItem);
 
-        var chatItem = new MenuItem { Style = itemStyle, Header = "Chat rápido", InputGestureText = "Ctrl+2" };
-        chatItem.Click += (_, _) => QuickChatRequested?.Invoke();
-        menu.Items.Add(chatItem);
+        if (IsChatAvailable?.Invoke() == true)
+        {
+            var chatItem = new MenuItem { Style = itemStyle, Header = "Chat rápido", InputGestureText = "Ctrl+2" };
+            chatItem.Click += (_, _) => QuickChatRequested?.Invoke();
+            menu.Items.Add(chatItem);
+        }
 
         if (_sessionCount > 1)
         {

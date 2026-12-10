@@ -358,23 +358,70 @@ public sealed class TaskbarAnchorService
         return 2; // Off when absent (e.g. Windows 11 or Feeds disabled)
     }
 
+    /// <summary>
+    /// Rejects accidental taskbar icon / flashing orange button / weather sun pixels so the idle island
+    /// can NEVER turn brown, amber, or brightly colored on a dark/light taskbar.
+    /// </summary>
+    public static System.Windows.Media.Color? ValidateSampledTaskbarColor(
+        System.Windows.Media.Color candidate,
+        bool isDark,
+        bool allowColoredTaskbar)
+    {
+        int maxC = Math.Max(candidate.R, Math.Max(candidate.G, candidate.B));
+        int minC = Math.Min(candidate.R, Math.Min(candidate.G, candidate.B));
+        int spread = maxC - minC;
+
+        // When Windows "Show accent color on taskbar" is OFF, taskbar MUST be neutral/achromatic
+        if (!allowColoredTaskbar && spread > 18)
+            return null;
+
+        // Dark taskbar cannot be brighter than dark charcoal; Light taskbar cannot be dark
+        if (isDark && maxC > 62)
+            return null;
+        if (!isDark && minC < 175)
+            return null;
+
+        return candidate;
+    }
+
     private static System.Windows.Media.Color? SampleTaskbarPixelColor(Win32Native.RECT tbRect)
     {
         try
         {
             if (tbRect.Width < 120 || tbRect.Height < 12) return null;
+            bool systemLight = ReadRegistryDword(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme", 0) != 0;
+            bool allowColored = ReadRegistryDword(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "ColorPrevalence", 0) != 0;
+            bool isDark = !systemLight;
+
             nint hdc = Win32Native.GetDC(nint.Zero);
             if (hdc == nint.Zero) return null;
             try
             {
-                int sx = tbRect.Left + Math.Clamp(tbRect.Width / 2, 64, tbRect.Width - 12);
-                int sy = tbRect.Top + 2;
-                uint px = Win32Native.GetPixel(hdc, sx, sy);
-                if (px == 0xFFFFFFFF) return null;
-                byte r = (byte)(px & 0xFF);
-                byte g = (byte)((px >> 8) & 0xFF);
-                byte b = (byte)((px >> 16) & 0xFF);
-                return System.Windows.Media.Color.FromRgb(r, g, b);
+                // Sample 5 bottom-edge points (avoids flashing app buttons, weather sun icons & top highlight lines)
+                int sy = Math.Max(tbRect.Top + 2, tbRect.Bottom - 2);
+                int[] xs =
+                [
+                    tbRect.Left + 8,
+                    tbRect.Left + Math.Max(48, tbRect.Width / 4),
+                    tbRect.Left + tbRect.Width / 2,
+                    tbRect.Right - Math.Min(260, tbRect.Width / 4),
+                    tbRect.Right - 6
+                ];
+
+                var valid = new List<System.Windows.Media.Color>(5);
+                foreach (int rawX in xs)
+                {
+                    int sx = Math.Clamp(rawX, tbRect.Left + 2, tbRect.Right - 2);
+                    uint px = Win32Native.GetPixel(hdc, sx, sy);
+                    if (px == 0xFFFFFFFF) continue;
+                    var c = System.Windows.Media.Color.FromRgb((byte)(px & 0xFF), (byte)((px >> 8) & 0xFF), (byte)((px >> 16) & 0xFF));
+                    var ok = ValidateSampledTaskbarColor(c, isDark, allowColored);
+                    if (ok.HasValue) valid.Add(ok.Value);
+                }
+
+                if (valid.Count == 0) return null;
+                valid.Sort((a, b) => (a.R + a.G + a.B).CompareTo(b.R + b.G + b.B));
+                return valid[valid.Count / 2]; // Median safe taskbar surface color
             }
             finally
             {
@@ -385,6 +432,19 @@ public sealed class TaskbarAnchorService
         {
             return null;
         }
+    }
+
+    private static uint ReadRegistryDword(string subKey, string valueName, uint fallback)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(subKey, false);
+            var val = key?.GetValue(valueName);
+            if (val is int iv) return unchecked((uint)iv);
+            if (val is uint uv) return uv;
+        }
+        catch { }
+        return fallback;
     }
 
     private static double ComputeAboveTrayY(Rect tbDip, Rect trayDip, double height)
