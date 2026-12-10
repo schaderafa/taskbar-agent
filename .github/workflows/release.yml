@@ -1,9 +1,6 @@
 name: Release Windows Installer & Portable Build
 
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       tag:
