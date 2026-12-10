@@ -841,8 +841,7 @@ public partial class FlyoutWindow : Window
             Content = "Testar",
             FontSize = 11,
             Foreground = (MediaBrush)FindResource("TextSecondaryBrush"),
-            Padding = new Thickness(7, 4, 7, 4),
-            ToolTip = "Simular um evento ao vivo na Ilha"
+            Padding = new Thickness(7, 4, 7, 4)
         };
         testBtn.Click += (_, _) =>
         {
@@ -888,10 +887,7 @@ public partial class FlyoutWindow : Window
             Background = rowBg,
             BorderBrush = rowBorder,
             Padding = new Thickness(9, 7, 7, 7),
-            Margin = new Thickness(0, 0, 0, 5),
-            ToolTip = session.WindowHandle != nint.Zero
-                ? "Fixar na barra e focar janela"
-                : "Exibir este agente na barra de tarefas"
+            Margin = new Thickness(0, 0, 0, 5)
         };
         AutomationProperties.SetName(rowBtn, $"{session.SourceName}, {session.Headline}");
 
@@ -1004,7 +1000,6 @@ public partial class FlyoutWindow : Window
                 Foreground = (MediaBrush)FindResource("TextSecondaryBrush"),
                 Padding = new Thickness(4, 2, 4, 2),
                 Margin = new Thickness(3, 0, 0, 0),
-                ToolTip = "Dispensar aviso",
                 VerticalAlignment = VerticalAlignment.Center
             };
             AutomationProperties.SetName(dismissBtn, $"Dispensar aviso de {session.SourceName}");
@@ -1662,8 +1657,7 @@ public partial class FlyoutWindow : Window
             Background = isCurrent ? (MediaBrush)FindResource("FlyoutElevatedBrush") : MediaBrushes.Transparent,
             BorderBrush = isCurrent ? (MediaBrush)FindResource("FlyoutBorderBrush") : MediaBrushes.Transparent,
             Padding = new Thickness(9, 6, 7, 6),
-            Margin = new Thickness(0, 0, 0, 4),
-            ToolTip = p.Path
+            Margin = new Thickness(0, 0, 0, 4)
         };
         AutomationProperties.SetName(rowBtn, $"Projeto {p.Name}{(p.IsOpenNow ? ", aberto agora" : isCurrent ? ", ativo" : "")}");
 
@@ -1720,7 +1714,6 @@ public partial class FlyoutWindow : Window
         {
             Style = (Style)FindResource("GhostButtonStyle"),
             Padding = new Thickness(6, 4, 6, 4),
-            ToolTip = "Abrir pasta no Explorador",
             Content = new WpfPath
             {
                 Data = Geometry.Parse("M 1,3 L 1,10.5 L 11.5,10.5 L 11.5,4.2 L 6,4.2 L 4.8,3 Z"),
@@ -1753,7 +1746,6 @@ public partial class FlyoutWindow : Window
                 Style = (Style)FindResource("GhostButtonStyle"),
                 Padding = new Thickness(6, 4, 6, 4),
                 Margin = new Thickness(2, 0, 0, 0),
-                ToolTip = "Desafixar projeto",
                 Content = new WpfPath
                 {
                     Data = Geometry.Parse("M 1.5,1.5 L 7.5,7.5 M 7.5,1.5 L 1.5,7.5"),
@@ -1806,10 +1798,7 @@ public partial class FlyoutWindow : Window
 
         var btn = new WpfButton
         {
-            Style = (Style)FindResource("ChipButtonStyle"),
-            ToolTip = tool.IsRunning
-                ? $"{tool.Name} em execução — clique para focar a janela"
-                : $"Abrir {tool.Name} em \"{activeProjectName}\""
+            Style = (Style)FindResource("ChipButtonStyle")
         };
         AutomationProperties.SetName(btn, tool.IsRunning ? $"{tool.Name} (aberto, focar)" : $"Abrir {tool.Name}");
 

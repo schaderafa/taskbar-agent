@@ -509,10 +509,8 @@ public partial class IslandWindow : Window
             VCountText.Text = badge;
         }
 
-        // Rich contextual tooltip & screen-reader name for discoverability of hidden gestures
-        var countHint = badgeCount > 1 ? $" · Role para alternar ({badgeCount})" : string.Empty;
-        var projectLine = string.IsNullOrWhiteSpace(session.ProjectName) ? string.Empty : $"\nProjeto: {session.ProjectName}";
-        IslandSurface.ToolTip = $"{session.SourceName} — {headline}{projectLine}\nClique para abrir{countHint} · Alt+Arraste para mover · Botão direito para menu";
+        // Screen-reader name only — zero floating hover tooltip popups (minimalist Apple Touch Bar feel)
+        IslandSurface.ToolTip = null;
         AutomationProperties.SetName(this, $"{session.SourceName}: {headline}, {detail}");
     }
 
