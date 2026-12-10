@@ -105,8 +105,13 @@ public partial class App : System.Windows.Application
 
         _tray = new TrayIconService();
         _tray.UpdateIcon(_theme!.Current.IsDark, _sessions!.GetPrimarySession().EffectiveBrand);
+        _tray.SetChatAvailable(_launcher!.GetActiveChatProviders(_sessions.GetSessions()).Count > 0);
         _theme.ThemeChanged += t => Dispatcher.BeginInvoke(() => _tray.UpdateIcon(t.IsDark, _sessions.GetPrimarySession().EffectiveBrand));
-        _sessions.StateChanged += () => Dispatcher.BeginInvoke(() => _tray.UpdateIcon(_theme.Current.IsDark, _sessions.GetPrimarySession().EffectiveBrand));
+        _sessions.StateChanged += () => Dispatcher.BeginInvoke(() =>
+        {
+            _tray.UpdateIcon(_theme.Current.IsDark, _sessions.GetPrimarySession().EffectiveBrand);
+            _tray.SetChatAvailable(_launcher.GetActiveChatProviders(_sessions.GetSessions()).Count > 0);
+        });
 
         _island = new IslandWindow(_settings!, _theme, _anchor!, _sessions!);
         _flyout = new FlyoutWindow(_settings!, _theme, _anchor!, _sessions!, _launcher!, _chat!, _hooks!);
@@ -212,7 +217,11 @@ public partial class App : System.Windows.Application
         try
         {
             if (Console.IsInputRedirected)
-                stdin = await Console.In.ReadToEndAsync();
+            {
+                using var stdinStream = Console.OpenStandardInput();
+                using var reader = new StreamReader(stdinStream, new System.Text.UTF8Encoding(false), detectEncodingFromByteOrderMarks: true);
+                stdin = await reader.ReadToEndAsync();
+            }
         }
         catch { }
 

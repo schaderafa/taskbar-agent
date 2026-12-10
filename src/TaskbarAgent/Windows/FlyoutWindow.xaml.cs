@@ -59,6 +59,7 @@ public partial class FlyoutWindow : Window
     private long _lastDeactivatedHideTickMs;
     private string _lastRenderedSessionsSig = string.Empty;
     private bool _toolsRefreshInFlight;
+    private bool _isSnapshotPreview;
 
     // In-place streaming tracking (eliminates full-tree rebuild flicker during streaming)
     private string? _streamingMessageId;
@@ -77,6 +78,7 @@ public partial class FlyoutWindow : Window
     public bool IsFlyoutOpen => _isOpen;
     public bool IsOpenedByHover => _openedByHover;
     public bool IsSettingsOpen => _settingsOpen;
+    public bool IsChatTabVisible => TabChat.Visibility == Visibility.Visible;
 
     public bool WasJustDismissedByDeactivation(int cooldownMs = 320)
         => (Environment.TickCount64 - _lastDeactivatedHideTickMs) <= cooldownMs;
@@ -205,6 +207,7 @@ public partial class FlyoutWindow : Window
         try
         {
             _ = new WindowInteropHelper(this).EnsureHandle();
+            SyncChatTabVisibility();
             RefreshProjectPicker();
             RefreshCurrentVisibleTab(force: false);
         }
@@ -231,6 +234,8 @@ public partial class FlyoutWindow : Window
 
         bool wasAlreadyOpen = _isOpen;
         _openedByHover = openedByHover && !wasAlreadyOpen;
+
+        SyncChatTabVisibility();
 
         if (selectTab.HasValue)
             SelectTab(selectTab.Value, refreshNow: false);
@@ -296,6 +301,10 @@ public partial class FlyoutWindow : Window
 
     public void SelectTab(int tabIndex, bool refreshNow = true)
     {
+        SyncChatTabVisibility();
+        if (tabIndex == 1 && !IsChatTabVisible)
+            tabIndex = 0;
+
         _suppressSelectionEvents = true;
         try
         {
@@ -328,6 +337,7 @@ public partial class FlyoutWindow : Window
         ChatThread? previewThread = null,
         string? toastText = null)
     {
+        _isSnapshotPreview = true;
         _themeOverride = theme;
         _lastGeo = new TaskbarGeometry
         {
@@ -519,8 +529,56 @@ public partial class FlyoutWindow : Window
         }
     }
 
+    private List<ProviderKind> GetAvailableChatProviders()
+    {
+        if (_isSnapshotPreview)
+            return _launcher.GetInstalledChatProviders().ToList();
+
+        var active = _launcher.GetActiveChatProviders(_sessions.GetSessions()).ToList();
+        if (_chat.IsStreaming && _activeThread is not null && !active.Contains(_activeThread.Provider))
+            active.Add(_activeThread.Provider);
+        return active;
+    }
+
+    private void SyncChatTabVisibility()
+    {
+        bool hasActiveCli = GetAvailableChatProviders().Count > 0;
+        TabChat.Visibility = hasActiveCli ? Visibility.Visible : Visibility.Collapsed;
+        MainNavGrid.Columns = hasActiveCli ? 3 : 2;
+
+        if (!hasActiveCli && ChatView.Visibility == Visibility.Visible && !_settingsOpen)
+        {
+            _lastMainTabIndex = 0;
+            _suppressSelectionEvents = true;
+            TabAgents.IsChecked = true;
+            TabChat.IsChecked = false;
+            TabTools.IsChecked = false;
+            _suppressSelectionEvents = false;
+            UpdateVisibleTab(refreshNow: true);
+        }
+    }
+
+    private List<HookStatusInfo> GetRelevantHookStatuses()
+    {
+        var allHooks = _hooks.GetHookStatuses(_launcher);
+        if (_isSnapshotPreview) return allHooks;
+
+        var runningProviders = _launcher.GetTools(forceRefresh: false)
+            .Where(t => t.IsRunning)
+            .Select(t => t.Provider)
+            .ToHashSet();
+        foreach (var s in _sessions.GetSessions())
+            runningProviders.Add(s.Provider);
+
+        // Show hooks ONLY for tools that are currently running/active OR already connected (so user can disconnect them)
+        return allHooks
+            .Where(h => h.IsInstalled || runningProviders.Contains(h.Provider))
+            .ToList();
+    }
+
     private void RefreshCurrentVisibleTab(bool force)
     {
+        SyncChatTabVisibility();
         UpdateSettingsHookIndicator();
 
         if (_settingsOpen || SettingsView.Visibility == Visibility.Visible)
@@ -535,9 +593,13 @@ public partial class FlyoutWindow : Window
 
     private void UpdateSettingsHookIndicator()
     {
+        var runningProviders = _launcher.GetTools(forceRefresh: false)
+            .Where(t => t.IsRunning)
+            .Select(t => t.Provider)
+            .ToHashSet();
         var hooks = _hooks.GetHookStatuses(_launcher);
-        bool hasUnconnected = hooks.Any(h => !h.IsInstalled);
-        SettingsHookDot.Visibility = !_settings.Current.OnboardingDismissed && hasUnconnected
+        bool hasUnconnectedActive = hooks.Any(h => !h.IsInstalled && runningProviders.Contains(h.Provider));
+        SettingsHookDot.Visibility = !_settings.Current.OnboardingDismissed && hasUnconnectedActive
             ? Visibility.Visible
             : Visibility.Collapsed;
     }
@@ -549,6 +611,8 @@ public partial class FlyoutWindow : Window
         {
             var projects = _sessions.GetProjects();
             ProjectCombo.ItemsSource = projects;
+            ProjectCombo.IsEnabled = projects.Count > 0;
+            ProjectComboPlaceholder.Visibility = projects.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
             var active = projects.FirstOrDefault(p =>
                 string.Equals(p.Path, _settings.Current.ActiveProjectPath, StringComparison.OrdinalIgnoreCase))
@@ -556,6 +620,8 @@ public partial class FlyoutWindow : Window
 
             if (active is not null)
                 ProjectCombo.SelectedItem = active;
+            else
+                ProjectCombo.SelectedItem = null;
         }
         finally
         {
@@ -566,6 +632,7 @@ public partial class FlyoutWindow : Window
 
     private void RefreshLiveViews(bool force)
     {
+        SyncChatTabVisibility();
         var sessions = _sessions.GetSessions();
         var primary = _sessions.GetPrimarySession();
         int unread = _sessions.GetUnreadNotificationCount();
@@ -575,7 +642,7 @@ public partial class FlyoutWindow : Window
         // Diff guard: NEVER clear/recreate visual buttons while unchanged (prevents swallowing clicks!)
         var sig = string.Join("|", sessions.Select(s =>
             $"{s.Id}:{(int)s.State}:{(int)s.EffectiveBrand}:{s.Headline}:{s.Detail}:{s.UnreadNotification}:{s.WindowHandle != nint.Zero}"))
-            + $"#{primary.Id}#{(int)primary.EffectiveBrand}#{unread}#{ActiveTheme.IsDark}#{ActiveTheme.IsWindows11}";
+            + $"#{primary.Id}#{(int)primary.EffectiveBrand}#{IsChatTabVisible}#{unread}#{ActiveTheme.IsDark}#{ActiveTheme.IsWindows11}";
         if (!force && sig == _lastRenderedSessionsSig)
             return;
         _lastRenderedSessionsSig = sig;
@@ -667,8 +734,9 @@ public partial class FlyoutWindow : Window
 
     private UIElement BuildEmptyAgentsState()
     {
-        var hooks = _hooks.GetHookStatuses(_launcher);
-        bool hasUnconnectedHooks = hooks.Any(h => !h.IsInstalled);
+        var relevantHooks = GetRelevantHookStatuses();
+        bool hasUnconnectedHooks = relevantHooks.Any(h => !h.IsInstalled);
+        bool chatAvailable = IsChatTabVisible;
 
         var emptyBox = new Border
         {
@@ -720,27 +788,30 @@ public partial class FlyoutWindow : Window
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal };
 
-        var chatBtn = new WpfButton
+        if (chatAvailable)
         {
-            Style = (Style)FindResource("FlatButtonStyle"),
-            Content = "Iniciar chat",
-            FontSize = 11,
-            Padding = new Thickness(9, 4, 9, 4),
-            Margin = new Thickness(0, 0, 6, 0)
-        };
-        chatBtn.Click += (_, _) => SelectTab(1, refreshNow: true);
-        actions.Children.Add(chatBtn);
+            var chatBtn = new WpfButton
+            {
+                Style = (Style)FindResource("FlatButtonStyle"),
+                Content = "Iniciar chat",
+                FontSize = 11,
+                Padding = new Thickness(9, 4, 9, 4),
+                Margin = new Thickness(0, 0, 6, 0)
+            };
+            chatBtn.Click += (_, _) => SelectTab(1, refreshNow: true);
+            actions.Children.Add(chatBtn);
+        }
 
         if (hasUnconnectedHooks)
         {
             var hooksBtn = new WpfButton
             {
-                Style = (Style)FindResource("GhostButtonStyle"),
+                Style = (Style)FindResource(chatAvailable ? "GhostButtonStyle" : "FlatButtonStyle"),
                 Content = "Configurar hooks",
                 FontSize = 11,
-                Foreground = (MediaBrush)FindResource("AccentTextBrush"),
+                Foreground = chatAvailable ? (MediaBrush)FindResource("AccentTextBrush") : (MediaBrush)FindResource("TextPrimaryBrush"),
                 Padding = new Thickness(8, 4, 8, 4),
-                Margin = new Thickness(0, 0, 4, 0)
+                Margin = new Thickness(0, 0, 6, 0)
             };
             hooksBtn.Click += (_, _) =>
             {
@@ -748,38 +819,39 @@ public partial class FlyoutWindow : Window
                 SelectTab(3, refreshNow: true);
             };
             actions.Children.Add(hooksBtn);
-
-            var testBtn = new WpfButton
-            {
-                Style = (Style)FindResource("GhostButtonStyle"),
-                Content = "Testar",
-                FontSize = 11,
-                Foreground = (MediaBrush)FindResource("TextSecondaryBrush"),
-                Padding = new Thickness(7, 4, 7, 4),
-                ToolTip = "Simular um evento ao vivo na Ilha"
-            };
-            testBtn.Click += (_, _) =>
-            {
-                var proj = GetSelectedProject();
-                var cur = _sessions.GetPrimarySession();
-                _sessions.TriggerDemoPulse(cur.Provider, proj.Name, cur.EffectiveBrand);
-                RefreshLiveViews(force: true);
-            };
-            actions.Children.Add(testBtn);
         }
         else
         {
             var toolsBtn = new WpfButton
             {
-                Style = (Style)FindResource("GhostButtonStyle"),
+                Style = (Style)FindResource(chatAvailable ? "GhostButtonStyle" : "FlatButtonStyle"),
                 Content = "Ferramentas",
                 FontSize = 11,
-                Foreground = (MediaBrush)FindResource("TextSecondaryBrush"),
-                Padding = new Thickness(8, 4, 8, 4)
+                Foreground = chatAvailable ? (MediaBrush)FindResource("TextSecondaryBrush") : (MediaBrush)FindResource("TextPrimaryBrush"),
+                Padding = new Thickness(9, 4, 9, 4),
+                Margin = new Thickness(0, 0, 6, 0)
             };
             toolsBtn.Click += (_, _) => SelectTab(2, refreshNow: true);
             actions.Children.Add(toolsBtn);
         }
+
+        var testBtn = new WpfButton
+        {
+            Style = (Style)FindResource("GhostButtonStyle"),
+            Content = "Testar",
+            FontSize = 11,
+            Foreground = (MediaBrush)FindResource("TextSecondaryBrush"),
+            Padding = new Thickness(7, 4, 7, 4),
+            ToolTip = "Simular um evento ao vivo na Ilha"
+        };
+        testBtn.Click += (_, _) =>
+        {
+            var proj = GetSelectedProject();
+            var cur = _sessions.GetPrimarySession();
+            _sessions.TriggerDemoPulse(cur.Provider, proj.Name, cur.EffectiveBrand);
+            RefreshLiveViews(force: true);
+        };
+        actions.Children.Add(testBtn);
 
         stack.Children.Add(actions);
         emptyBox.Child = stack;
@@ -969,7 +1041,7 @@ public partial class FlyoutWindow : Window
         _suppressSelectionEvents = true;
         try
         {
-            var installedProviders = _launcher.GetInstalledChatProviders();
+            var installedProviders = GetAvailableChatProviders();
             var hasCli = installedProviders.Count > 0;
             var defaultProv = installedProviders.Contains(_settings.Current.DefaultChatProvider)
                 ? _settings.Current.DefaultChatProvider
@@ -1067,7 +1139,7 @@ public partial class FlyoutWindow : Window
 
     private void UpdateSendButtonState(bool? hasInstalledCli = null)
     {
-        bool hasCli = hasInstalledCli ?? _launcher.GetInstalledChatProviders().Count > 0;
+        bool hasCli = hasInstalledCli ?? GetAvailableChatProviders().Count > 0;
         var prov = _activeThread?.Provider ?? ProviderKind.Claude;
         var brand = BrandCatalog.FromCliProvider(prov);
         var isDark = ActiveTheme.IsDark;
@@ -1537,13 +1609,19 @@ public partial class FlyoutWindow : Window
 
     private void PopulateToolsUi(List<DetectedTool> tools)
     {
-        var clis = tools.Where(x => x.Category == ToolCategory.Cli).OrderByDescending(x => x.IsRunning).ToList();
-        var apps = tools.Where(x => x.Category == ToolCategory.App).OrderByDescending(x => x.IsRunning).ToList();
-        var ides = tools.Where(x => x.Category == ToolCategory.Ide).OrderByDescending(x => x.IsRunning).ToList();
+        // Strictly show ONLY currently running/active tools (never clutter with inactive/closed apps or CLIs)
+        var visibleTools = _isSnapshotPreview ? tools : tools.Where(x => x.IsRunning).ToList();
+
+        var clis = visibleTools.Where(x => x.Category == ToolCategory.Cli).ToList();
+        var apps = visibleTools.Where(x => x.Category == ToolCategory.App).ToList();
+        var ides = visibleTools.Where(x => x.Category == ToolCategory.Ide).ToList();
 
         CliSection.Visibility = clis.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         AppSection.Visibility = apps.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         IdeSection.Visibility = ides.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        NoActiveToolsText.Visibility = (clis.Count == 0 && apps.Count == 0 && ides.Count == 0)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
 
         CliLaunchersPanel.Children.Clear();
         AppLaunchersPanel.Children.Clear();
@@ -1560,7 +1638,7 @@ public partial class FlyoutWindow : Window
         {
             ProjectsListPanel.Children.Add(new TextBlock
             {
-                Text = "Nenhuma pasta de projeto adicionada ainda. Clique em \"+ Pasta\" para vincular seu workspace.",
+                Text = "Nenhum projeto aberto no momento. Abra uma pasta ou clique em \"+ Pasta\".",
                 FontSize = 11.5,
                 Foreground = (MediaBrush)FindResource("TextMutedBrush"),
                 TextWrapping = TextWrapping.Wrap,
@@ -1809,7 +1887,7 @@ public partial class FlyoutWindow : Window
             _suppressSelectionEvents = false;
         }
 
-        var installedHooks = _hooks.GetHookStatuses(_launcher);
+        var installedHooks = GetRelevantHookStatuses();
         HooksSection.Visibility = Visibility.Visible;
         HooksListPanel.Children.Clear();
 
@@ -2203,7 +2281,7 @@ public partial class FlyoutWindow : Window
     private void UpdateChatPlaceholder(bool? hasInstalledCli = null)
     {
         if (ChatPlaceholderText is null) return;
-        bool hasCli = hasInstalledCli ?? _launcher.GetInstalledChatProviders().Count > 0;
+        bool hasCli = hasInstalledCli ?? GetAvailableChatProviders().Count > 0;
         if (!hasCli)
         {
             ChatPlaceholderText.Text = "Nenhum CLI instalado no PATH...";

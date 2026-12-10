@@ -148,7 +148,7 @@ public sealed class LocalEventBridge : IDisposable
             try
             {
                 if (!File.Exists(path)) return;
-                var raw = await File.ReadAllTextAsync(path).ConfigureAwait(false);
+                var raw = await File.ReadAllTextAsync(path, Encoding.UTF8).ConfigureAwait(false);
                 try { File.Delete(path); } catch { }
 
                 var payload = ParseIncomingPayload(raw);
@@ -214,7 +214,7 @@ public sealed class LocalEventBridge : IDisposable
 
             if (ctx.Request.HttpMethod == "POST" && (path == "/event" || path == "/hook" || path == "/notify"))
             {
-                using var reader = new StreamReader(ctx.Request.InputStream, ctx.Request.ContentEncoding ?? Encoding.UTF8);
+                using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
                 var body = await reader.ReadToEndAsync().ConfigureAwait(false);
                 var providerHint = ctx.Request.QueryString["provider"];
                 var payload = ParseIncomingPayload(body, providerHint);

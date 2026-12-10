@@ -9,6 +9,7 @@ namespace TaskbarAgent.Services;
 public sealed class TrayIconService : IDisposable
 {
     private readonly NotifyIcon _notifyIcon;
+    private ToolStripItem? _chatMenuItem;
     private Icon? _currentIcon;
     private bool _lastIsDark = true;
     private BrandKind _lastBrand = BrandKind.GenericIde;
@@ -182,11 +183,18 @@ public sealed class TrayIconService : IDisposable
         }
     }
 
+    public void SetChatAvailable(bool available)
+    {
+        if (_chatMenuItem is not null && _chatMenuItem.Visible != available)
+            _chatMenuItem.Visible = available;
+    }
+
     private ContextMenuStrip BuildMenu()
     {
         var menu = new ContextMenuStrip();
         menu.Items.Add("Abrir painel", null, (_, _) => ToggleFlyoutRequested?.Invoke());
-        menu.Items.Add("Chat rápido", null, (_, _) => OpenChatRequested?.Invoke());
+        _chatMenuItem = menu.Items.Add("Chat rápido", null, (_, _) => OpenChatRequested?.Invoke());
+        _chatMenuItem.Visible = false;
         menu.Items.Add("Configurações e Hooks", null, (_, _) => OpenSettingsRequested?.Invoke());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Realinhar na barra", null, (_, _) => RefreshAnchorRequested?.Invoke());

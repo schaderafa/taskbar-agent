@@ -44,46 +44,69 @@
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
 
-                <ComboBox x:Name="ProjectCombo"
-                          Grid.Column="0"
-                          Style="{StaticResource MinimalComboStyle}"
-                          AutomationProperties.Name="Pasta do projeto ativo"
-                          ToolTip="Projeto ativo (ponto verde = aberto agora)"
-                          SelectionChanged="OnProjectSelectionChanged">
-                    <ComboBox.ItemTemplate>
-                        <DataTemplate>
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Path Data="M 1,3.5 C 1,2.7 1.7,2 2.5,2 L 5.4,2 L 6.7,3.4 L 11.5,3.4 C 12.3,3.4 13,4.1 13,4.9 L 13,10.5 C 13,11.3 12.3,12 11.5,12 L 2.5,12 C 1.7,12 1,11.3 1,10.5 Z"
-                                      Stroke="{DynamicResource TextSecondaryBrush}"
-                                      StrokeThickness="1.2"
-                                      StrokeLineJoin="Round"
-                                      Fill="Transparent"
-                                      Width="14" Height="13"
-                                      Margin="0,0,7,0"
-                                      VerticalAlignment="Center"/>
-                                <Ellipse Width="6" Height="6"
-                                         Fill="{DynamicResource SuccessAccentBrush}"
-                                         VerticalAlignment="Center"
-                                         Margin="0,0,6,0">
-                                    <Ellipse.Style>
-                                        <Style TargetType="Ellipse">
-                                            <Setter Property="Visibility" Value="Collapsed"/>
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsOpenNow}" Value="True">
-                                                    <Setter Property="Visibility" Value="Visible"/>
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </Ellipse.Style>
-                                </Ellipse>
-                                <TextBlock Text="{Binding Name}"
-                                           VerticalAlignment="Center"
-                                           TextTrimming="CharacterEllipsis"
-                                           MaxWidth="195"/>
-                            </StackPanel>
-                        </DataTemplate>
-                    </ComboBox.ItemTemplate>
-                </ComboBox>
+                <Grid Grid.Column="0">
+                    <ComboBox x:Name="ProjectCombo"
+                              Style="{StaticResource MinimalComboStyle}"
+                              AutomationProperties.Name="Pasta do projeto ativo"
+                              ToolTip="Projeto ativo (ponto verde = aberto agora)"
+                              SelectionChanged="OnProjectSelectionChanged">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Path Data="M 1,3.5 C 1,2.7 1.7,2 2.5,2 L 5.4,2 L 6.7,3.4 L 11.5,3.4 C 12.3,3.4 13,4.1 13,4.9 L 13,10.5 C 13,11.3 12.3,12 11.5,12 L 2.5,12 C 1.7,12 1,11.3 1,10.5 Z"
+                                          Stroke="{DynamicResource TextSecondaryBrush}"
+                                          StrokeThickness="1.2"
+                                          StrokeLineJoin="Round"
+                                          Fill="Transparent"
+                                          Width="14" Height="13"
+                                          Margin="0,0,7,0"
+                                          VerticalAlignment="Center"/>
+                                    <Ellipse Width="6" Height="6"
+                                             Fill="{DynamicResource SuccessAccentBrush}"
+                                             VerticalAlignment="Center"
+                                             Margin="0,0,6,0">
+                                        <Ellipse.Style>
+                                            <Style TargetType="Ellipse">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsOpenNow}" Value="True">
+                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Ellipse.Style>
+                                    </Ellipse>
+                                    <TextBlock Text="{Binding Name}"
+                                               VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis"
+                                               MaxWidth="195"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+
+                    <StackPanel x:Name="ProjectComboPlaceholder"
+                                Orientation="Horizontal"
+                                VerticalAlignment="Center"
+                                Margin="10,0,28,0"
+                                IsHitTestVisible="False"
+                                Visibility="Collapsed">
+                        <Path Data="M 1,3.5 C 1,2.7 1.7,2 2.5,2 L 5.4,2 L 6.7,3.4 L 11.5,3.4 C 12.3,3.4 13,4.1 13,4.9 L 13,10.5 C 13,11.3 12.3,12 11.5,12 L 2.5,12 C 1.7,12 1,11.3 1,10.5 Z"
+                              Stroke="{DynamicResource TextMutedBrush}"
+                              StrokeThickness="1.15"
+                              StrokeLineJoin="Round"
+                              Fill="Transparent"
+                              Width="14" Height="13"
+                              Margin="0,0,7,0"
+                              VerticalAlignment="Center"/>
+                        <TextBlock Text="Nenhum projeto aberto"
+                                   FontFamily="{DynamicResource UiFontFamily}"
+                                   FontSize="12"
+                                   Foreground="{DynamicResource TextMutedBrush}"
+                                   VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                </Grid>
 
                 <Button x:Name="AddProjectBtn"
                         Grid.Column="1"
@@ -147,7 +170,7 @@
                         BorderBrush="{DynamicResource DividerBrush}"
                         BorderThickness="1"
                         Padding="2.5">
-                    <UniformGrid Columns="3">
+                    <UniformGrid x:Name="MainNavGrid" Columns="2">
                         <RadioButton x:Name="TabAgents"
                                      Style="{StaticResource NavTabStyle}"
                                      IsChecked="True"
@@ -174,15 +197,16 @@
                         <RadioButton x:Name="TabChat"
                                      Style="{StaticResource NavTabStyle}"
                                      Content="Chat"
+                                     Visibility="Collapsed"
                                      AutomationProperties.Name="Aba Chat"
-                                     ToolTip="Conversar com CLIs locais na pasta ativa (Ctrl+2)"
+                                     ToolTip="Conversar com CLIs ativos na pasta atual (Ctrl+2)"
                                      Checked="OnNavTabChecked"/>
 
                         <RadioButton x:Name="TabTools"
                                      Style="{StaticResource NavTabStyle}"
                                      Content="Ferramentas"
                                      AutomationProperties.Name="Aba Ferramentas"
-                                     ToolTip="CLIs, aplicativos, IDEs e projetos instalados (Ctrl+3)"
+                                     ToolTip="Ferramentas e projetos abertos agora (Ctrl+3)"
                                      Checked="OnNavTabChecked"/>
                     </UniformGrid>
                 </Border>
@@ -327,7 +351,7 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
 
-                        <StackPanel x:Name="InstalledProvidersPanel" Grid.Column="0" Orientation="Horizontal"/>
+                        <StackPanel x:Name="InstalledProvidersPanel" Grid.Column="0" Orientation="Horizontal" Margin="0,0,8,0"/>
 
                         <Button x:Name="NewThreadBtn"
                                 Grid.Column="1"
@@ -497,7 +521,7 @@
                 <ScrollViewer x:Name="ToolsView" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="12,8,12,10">
                     <StackPanel>
                         <StackPanel x:Name="CliSection">
-                            <TextBlock Text="CLIs de IA"
+                            <TextBlock Text="CLIs ativos agora"
                                        FontFamily="{DynamicResource UiFontFamily}"
                                        FontSize="11.5"
                                        FontWeight="SemiBold"
@@ -507,7 +531,7 @@
                         </StackPanel>
 
                         <StackPanel x:Name="AppSection">
-                            <TextBlock Text="Aplicativos"
+                            <TextBlock Text="Aplicativos abertos"
                                        FontFamily="{DynamicResource UiFontFamily}"
                                        FontSize="11.5"
                                        FontWeight="SemiBold"
@@ -517,7 +541,7 @@
                         </StackPanel>
 
                         <StackPanel x:Name="IdeSection">
-                            <TextBlock Text="IDEs e Editores"
+                            <TextBlock Text="IDEs abertas agora"
                                        FontFamily="{DynamicResource UiFontFamily}"
                                        FontSize="11.5"
                                        FontWeight="SemiBold"
@@ -526,8 +550,16 @@
                             <WrapPanel x:Name="IdeLaunchersPanel" Margin="0,0,0,10"/>
                         </StackPanel>
 
+                        <TextBlock x:Name="NoActiveToolsText"
+                                   Text="Nenhuma ferramenta aberta no momento."
+                                   FontFamily="{DynamicResource UiFontFamily}"
+                                   FontSize="11.5"
+                                   Foreground="{DynamicResource TextMutedBrush}"
+                                   Margin="0,0,0,10"
+                                   Visibility="Collapsed"/>
+
                         <DockPanel Margin="0,2,0,6">
-                            <TextBlock Text="Projetos"
+                            <TextBlock Text="Projetos abertos"
                                        DockPanel.Dock="Left"
                                        FontFamily="{DynamicResource UiFontFamily}"
                                        FontSize="11.5"

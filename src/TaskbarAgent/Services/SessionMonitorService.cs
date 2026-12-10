@@ -619,15 +619,9 @@ public sealed class SessionMonitorService : IDisposable
                 .OrderByDescending(p => p.LastUsedAt)
                 .ToList();
 
-            var recentFallback = knownProjects.Values
-                .Where(p => !p.IsOpenNow && !p.IsPinned)
-                .OrderByDescending(p => p.LastUsedAt)
-                .Take(openProjects.Count > 0 ? 4 : 8)
-                .ToList();
-
+            // Strictly show ONLY currently open projects + explicitly pinned projects (never clutter with closed historical folders)
             var orderedProjects = openProjects
                 .Concat(pinnedClosed)
-                .Concat(recentFallback)
                 .Take(16)
                 .ToList();
 

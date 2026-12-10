@@ -10,12 +10,18 @@ public sealed class ToolLauncherService
 {
     private List<DetectedTool> _cachedTools = [];
     private DateTimeOffset _lastScan = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastRunningScan = DateTimeOffset.MinValue;
 
     public IReadOnlyList<DetectedTool> GetTools(bool forceRefresh = false)
     {
-        if (!forceRefresh && _cachedTools.Count > 0 && DateTimeOffset.UtcNow - _lastScan < TimeSpan.FromSeconds(10))
+        var now = DateTimeOffset.UtcNow;
+        if (!forceRefresh && _cachedTools.Count > 0 && now - _lastScan < TimeSpan.FromSeconds(10))
         {
-            RefreshRunningStates(_cachedTools);
+            if (now - _lastRunningScan >= TimeSpan.FromMilliseconds(1500))
+            {
+                RefreshRunningStates(_cachedTools);
+                _lastRunningScan = now;
+            }
             return _cachedTools;
         }
 
@@ -130,6 +136,7 @@ public sealed class ToolLauncherService
         RefreshRunningStates(tools);
         _cachedTools = tools;
         _lastScan = DateTimeOffset.UtcNow;
+        _lastRunningScan = _lastScan;
         return tools;
     }
 
@@ -141,6 +148,33 @@ public sealed class ToolLauncherService
         if (tools.Any(t => t.Category == ToolCategory.Cli && t.Provider == ProviderKind.Gemini)) list.Add(ProviderKind.Gemini);
         if (tools.Any(t => t.Category == ToolCategory.Cli && t.Provider == ProviderKind.Codex)) list.Add(ProviderKind.Codex);
         if (tools.Any(t => t.Category == ToolCategory.Cli && t.Provider == ProviderKind.ChatGpt)) list.Add(ProviderKind.ChatGpt);
+        return list;
+    }
+
+    /// <summary>
+    /// Returns ONLY installed chat CLI providers that are actively running right now
+    /// (live process / terminal / Node CLI or active live hook/chat session).
+    /// Dormant/inactive CLIs never clutter the UI.
+    /// </summary>
+    public IReadOnlyList<ProviderKind> GetActiveChatProviders(IReadOnlyList<AgentSession>? liveSessions = null)
+    {
+        var tools = GetTools();
+        var list = new List<ProviderKind>();
+
+        bool IsProviderActive(ProviderKind p)
+        {
+            var cliTool = tools.FirstOrDefault(t => t.Category == ToolCategory.Cli && t.Provider == p && t.IsInstalled);
+            if (cliTool is null) return false;
+            if (cliTool.IsRunning) return true;
+            if (liveSessions is not null && liveSessions.Any(s => s.Provider == p && (s.IsActiveWork || s.IsActionableAlert || s.IsFromBuiltInChat)))
+                return true;
+            return false;
+        }
+
+        if (IsProviderActive(ProviderKind.Claude)) list.Add(ProviderKind.Claude);
+        if (IsProviderActive(ProviderKind.Gemini)) list.Add(ProviderKind.Gemini);
+        if (IsProviderActive(ProviderKind.Codex)) list.Add(ProviderKind.Codex);
+        if (IsProviderActive(ProviderKind.ChatGpt)) list.Add(ProviderKind.ChatGpt);
         return list;
     }
 
@@ -412,6 +446,9 @@ public sealed class ToolLauncherService
         var runningProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var windowByProcess = new Dictionary<string, nint>(StringComparer.OrdinalIgnoreCase);
         var pidToName = new Dictionary<int, string>();
+        var nodePids = new List<int>();
+        var runningCliIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var cliWindowById = new Dictionary<string, nint>(StringComparer.OrdinalIgnoreCase);
 
         try
         {
@@ -421,6 +458,8 @@ public sealed class ToolLauncherService
                 {
                     runningProcesses.Add(p.ProcessName);
                     pidToName[p.Id] = p.ProcessName;
+                    if (p.ProcessName.Equals("node", StringComparison.OrdinalIgnoreCase))
+                        nodePids.Add(p.Id);
                     if (p.MainWindowHandle != nint.Zero)
                         windowByProcess.TryAdd(p.ProcessName, p.MainWindowHandle);
                 }
@@ -430,13 +469,54 @@ public sealed class ToolLauncherService
         }
         catch { }
 
-        // EnumWindows catches multi-window Electron/GUI apps accurately
+        // Detect Node-hosted CLIs (Gemini CLI, Codex CLI, Claude Code npm) via PEB command line
+        foreach (var npid in nodePids)
+        {
+            var cmd = Win32Native.TryGetProcessCommandLine(npid);
+            if (string.IsNullOrWhiteSpace(cmd)) continue;
+            var lower = cmd.ToLowerInvariant();
+            if (lower.Contains("@google\\gemini-cli") || lower.Contains("@google/gemini-cli") || lower.Contains("\\gemini-cli") || lower.Contains("\\gemini.js"))
+                runningCliIds.Add("cli-gemini");
+            else if (lower.Contains("@openai\\codex") || lower.Contains("@openai/codex") || lower.Contains("\\codex"))
+                runningCliIds.Add("cli-codex");
+            else if (lower.Contains("claude-code") || lower.Contains("@anthropic-ai\\claude"))
+                runningCliIds.Add("cli-claude");
+        }
+
+        // EnumWindows catches multi-window Electron/GUI apps + terminal windows hosting active CLIs
         Win32Native.EnumWindows((hwnd, _) =>
         {
             if (!Win32Native.IsWindowVisible(hwnd)) return true;
             Win32Native.GetWindowThreadProcessId(hwnd, out uint pid);
-            if (pidToName.TryGetValue((int)pid, out var name) && !string.IsNullOrWhiteSpace(Win32Native.GetWindowTitle(hwnd)))
-                windowByProcess.TryAdd(name, hwnd);
+            if (!pidToName.TryGetValue((int)pid, out var name)) return true;
+            var title = Win32Native.GetWindowTitle(hwnd);
+            if (string.IsNullOrWhiteSpace(title)) return true;
+
+            windowByProcess.TryAdd(name, hwnd);
+
+            if (name is "WindowsTerminal" or "pwsh" or "powershell" or "cmd")
+            {
+                if (title.Contains("claude", StringComparison.OrdinalIgnoreCase))
+                {
+                    runningCliIds.Add("cli-claude");
+                    cliWindowById.TryAdd("cli-claude", hwnd);
+                }
+                else if (title.Contains("gemini", StringComparison.OrdinalIgnoreCase))
+                {
+                    runningCliIds.Add("cli-gemini");
+                    cliWindowById.TryAdd("cli-gemini", hwnd);
+                }
+                else if (title.Contains("codex", StringComparison.OrdinalIgnoreCase))
+                {
+                    runningCliIds.Add("cli-codex");
+                    cliWindowById.TryAdd("cli-codex", hwnd);
+                }
+                else if (title.Contains("opencode", StringComparison.OrdinalIgnoreCase))
+                {
+                    runningCliIds.Add("cli-opencode");
+                    cliWindowById.TryAdd("cli-opencode", hwnd);
+                }
+            }
             return true;
         }, nint.Zero);
 
@@ -445,9 +525,36 @@ public sealed class ToolLauncherService
             tool.IsRunning = false;
             tool.RunningWindowHandle = nint.Zero;
 
+            if (runningCliIds.Contains(tool.Id))
+            {
+                tool.IsRunning = true;
+                if (cliWindowById.TryGetValue(tool.Id, out var cliHwnd))
+                    tool.RunningWindowHandle = cliHwnd;
+                continue;
+            }
+
+            if (tool.Id == "ide-terminal")
+            {
+                // Only mark Terminal active if an interactive terminal window is visibly open (ignore background shells)
+                foreach (var tn in new[] { "WindowsTerminal", "pwsh", "powershell" })
+                {
+                    if (windowByProcess.TryGetValue(tn, out var thwnd))
+                    {
+                        tool.IsRunning = true;
+                        tool.RunningWindowHandle = thwnd;
+                        break;
+                    }
+                }
+                continue;
+            }
+
             var names = tool.Id switch
             {
                 "cli-claude" => new[] { "claude" },
+                "cli-codex" => new[] { "codex" },
+                "cli-chatgpt" => new[] { "chatgpt" },
+                "cli-opencode" => new[] { "opencode" },
+                "cli-copilot" => new[] { "copilot" },
                 "app-claude" => new[] { "Claude" },
                 "app-chatgpt" => new[] { "ChatGPT" },
                 "ide-antigravity" => new[] { "Antigravity" },
@@ -462,7 +569,6 @@ public sealed class ToolLauncherService
                 "ide-zed" => new[] { "Zed" },
                 "ide-godot" => new[] { "Godot", "Godot_v4" },
                 "ide-sublime" => new[] { "sublime_text" },
-                "ide-terminal" => new[] { "WindowsTerminal" },
                 _ => Array.Empty<string>()
             };
 

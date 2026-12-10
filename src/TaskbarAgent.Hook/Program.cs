@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -6,6 +8,12 @@ namespace TaskbarAgent.Hook;
 
 internal static class Program
 {
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+    private static readonly JsonSerializerOptions CleanJsonOptions = new()
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
     private static readonly string InboxDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "TaskbarAgent",
@@ -13,6 +21,7 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        try { Console.OutputEncoding = Utf8NoBom; } catch { }
         string provider = GetArg(args, "--hook") ?? GetArg(args, "--source") ?? string.Empty;
         string ev = GetArg(args, "--event") ?? string.Empty;
 
@@ -45,7 +54,14 @@ internal static class Program
             string stdinText = string.Empty;
             if (Console.IsInputRedirected)
             {
-                try { stdinText = Console.In.ReadToEnd(); } catch { }
+                try
+                {
+                    // Always decode redirected hook stdin as UTF-8 (avoids Windows OEM CP850 mojibake like "tá" -> "t├í")
+                    using var stdinStream = Console.OpenStandardInput();
+                    using var reader = new StreamReader(stdinStream, Utf8NoBom, detectEncodingFromByteOrderMarks: true);
+                    stdinText = reader.ReadToEnd();
+                }
+                catch { }
             }
 
             string rawPayload = stdinText;
@@ -85,7 +101,7 @@ internal static class Program
                 }
             }
 
-            WriteInboxJson(envelope.ToJsonString());
+            WriteInboxJson(envelope.ToJsonString(CleanJsonOptions));
 
             // Antigravity requires strict JSON stdout contract
             if (provider.Equals("antigravity", StringComparison.OrdinalIgnoreCase))
@@ -190,7 +206,7 @@ internal static class Program
         string id = $"{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}_{Guid.NewGuid():N}";
         string tmp = Path.Combine(InboxDir, id + ".tmp");
         string finalPath = Path.Combine(InboxDir, id + ".json");
-        File.WriteAllText(tmp, json);
+        File.WriteAllText(tmp, json, Utf8NoBom);
         File.Move(tmp, finalPath, overwrite: true);
     }
 

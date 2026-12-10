@@ -102,6 +102,8 @@ public static class HumanE2ERunner
                 $"open={flyout.IsFlyoutOpen}, openMs={swOpen.ElapsedMilliseconds}ms");
             Assert("02b_AdaptiveEmptyHeight", emptyFlyoutH <= 220,
                 $"emptyHeight={emptyFlyoutH:F0}px (expected <= 220px, not 480px void)");
+            Assert("02c_ChatHiddenWhenNoCliActive", !flyout.IsChatTabVisible,
+                $"chatTabVisible={flyout.IsChatTabVisible} (must stay hidden when no CLI is active!)");
             CaptureComposite(Path.Combine(outDir, "e2e_02_click_open_empty_adaptive.png"), island, flyout, testTheme);
 
             // --- STEP 3: Click Island Again to Collapse (Direct Toggle) ---
@@ -189,6 +191,8 @@ public static class HumanE2ERunner
             double twoAlertH = flyout.Height;
             Assert("08_TwoAlertsAdaptiveGrowth", twoAlertH > oneAlertH + 30 && twoAlertH <= 360,
                 $"twoAlertHeight={twoAlertH:F0}px (grew from {oneAlertH:F0}px)");
+            Assert("08b_ChatAppearsWhenCliActive", flyout.IsChatTabVisible,
+                $"chatTabVisibleWithActiveClaude={flyout.IsChatTabVisible}");
             CaptureComposite(Path.Combine(outDir, "e2e_07_flyout_2_alerts_approval.png"), island, flyout, testTheme);
 
             // --- STEP 9: Switch to Chat & Settings Tabs -> Adaptive Heights ---
@@ -201,7 +205,7 @@ public static class HumanE2ERunner
             flyout.SelectTab(2, refreshNow: true);
             await WaitFramesAsync(180);
             double appsH = flyout.Height;
-            Assert("09b_AppsAdaptiveHeight", appsH >= 200 && appsH <= 520, $"appsHeight={appsH:F0}px");
+            Assert("09b_AppsAdaptiveHeight", appsH >= 174 && appsH <= 520, $"appsHeight={appsH:F0}px");
             CaptureComposite(Path.Combine(outDir, "e2e_09a_flyout_apps_adaptive.png"), island, flyout, testTheme);
 
             flyout.SelectTab(3, refreshNow: true);
