@@ -100,8 +100,8 @@ public static class HumanE2ERunner
             double emptyFlyoutH = flyout.Height;
             Assert("02_ClickOpenInstant", flyout.IsFlyoutOpen && swOpen.ElapsedMilliseconds < 150,
                 $"open={flyout.IsFlyoutOpen}, openMs={swOpen.ElapsedMilliseconds}ms");
-            Assert("02b_AdaptiveEmptyHeight", emptyFlyoutH <= 220,
-                $"emptyHeight={emptyFlyoutH:F0}px (expected <= 220px, not 480px void)");
+            Assert("02b_AdaptiveEmptyHeight", emptyFlyoutH <= 165,
+                $"emptyHeight={emptyFlyoutH:F0}px (ultra-minimalist <= 165px, zero tab bar bloat!)");
             Assert("02c_ChatHiddenWhenNoCliActive", !flyout.IsChatTabVisible,
                 $"chatTabVisible={flyout.IsChatTabVisible} (must stay hidden when no CLI is active!)");
             CaptureComposite(Path.Combine(outDir, "e2e_02_click_open_empty_adaptive.png"), island, flyout, testTheme);
@@ -171,7 +171,7 @@ public static class HumanE2ERunner
             island.SimulateUserClick();
             await WaitFramesAsync(240);
             double oneAlertH = flyout.Height;
-            Assert("07_OneAlertAdaptiveHeight", flyout.IsFlyoutOpen && oneAlertH <= 250,
+            Assert("07_OneAlertAdaptiveHeight", flyout.IsFlyoutOpen && oneAlertH <= 210,
                 $"oneAlertHeight={oneAlertH:F0}px");
             CaptureComposite(Path.Combine(outDir, "e2e_06_flyout_1_alert_compact.png"), island, flyout, testTheme);
 
@@ -199,13 +199,13 @@ public static class HumanE2ERunner
             flyout.SelectTab(1, refreshNow: true);
             await WaitFramesAsync(180);
             double chatH = flyout.Height;
-            Assert("09a_ChatAdaptiveHeight", chatH >= 260 && chatH <= 340, $"emptyChatHeight={chatH:F0}px");
+            Assert("09a_ChatAdaptiveHeight", chatH >= 240 && chatH <= 340, $"emptyChatHeight={chatH:F0}px");
             CaptureComposite(Path.Combine(outDir, "e2e_08_flyout_chat_adaptive.png"), island, flyout, testTheme);
 
             flyout.SelectTab(2, refreshNow: true);
             await WaitFramesAsync(180);
             double appsH = flyout.Height;
-            Assert("09b_AppsAdaptiveHeight", appsH >= 174 && appsH <= 520, $"appsHeight={appsH:F0}px");
+            Assert("09b_AppsAdaptiveHeight", appsH >= 150 && appsH <= 520, $"appsHeight={appsH:F0}px");
             CaptureComposite(Path.Combine(outDir, "e2e_09a_flyout_apps_adaptive.png"), island, flyout, testTheme);
 
             flyout.SelectTab(3, refreshNow: true);

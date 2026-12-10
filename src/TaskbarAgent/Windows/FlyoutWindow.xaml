@@ -35,14 +35,21 @@
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
 
-            <!-- ROW 0: TOP BAR — Active Project Scope + Add Folder + Settings + Close -->
-            <Grid Grid.Row="0" Margin="12,10,10,7">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
+            <!-- ROW 0: ULTRA-MINIMALIST TOUCH BAR HEADER (Project + Add + Chat[auto] + Ferramentas + Settings + Close) -->
+            <Border x:Name="TopHeaderBar"
+                    Grid.Row="0"
+                    BorderBrush="{DynamicResource DividerBrush}"
+                    BorderThickness="0,0,0,1"
+                    Padding="10,8,8,8">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
 
                 <Grid Grid.Column="0">
                     <ComboBox x:Name="ProjectCombo"
@@ -114,20 +121,52 @@
                         AutomationProperties.Name="Adicionar pasta de projeto"
                         Click="OnAddProjectClick">
                     <Path Data="M 5.5,0.5 L 5.5,10.5 M 0.5,5.5 L 10.5,5.5"
-                          Stroke="{DynamicResource TextPrimaryBrush}"
-                          StrokeThickness="1.45"
+                          Stroke="{DynamicResource TextSecondaryBrush}"
+                          StrokeThickness="1.4"
                           StrokeStartLineCap="Round"
                           StrokeEndLineCap="Round"/>
                 </Button>
 
-                <Button x:Name="SettingsToggleBtn"
+                <Button x:Name="ChatToggleBtn"
                         Grid.Column="2"
                         Style="{StaticResource HeaderIconButtonStyle}"
-                        Margin="3,0,0,0"
+                        Margin="2,0,0,0"
+                        Visibility="Collapsed"
+                        AutomationProperties.Name="Chat com CLI ativo"
+                        Click="OnToggleChatClick">
+                    <Path x:Name="ChatToggleIcon"
+                          Data="M 2,3.5 C 2,2.4 2.9,1.5 4,1.5 L 12,1.5 C 13.1,1.5 14,2.4 14,3.5 L 14,9.5 C 14,10.6 13.1,11.5 12,11.5 L 6.8,11.5 L 3.8,14 L 3.8,11.5 C 2.8,11.4 2,10.5 2,9.5 Z"
+                          Stroke="{DynamicResource TextSecondaryBrush}"
+                          StrokeThickness="1.35"
+                          StrokeLineJoin="Round"
+                          Fill="Transparent"
+                          Width="15" Height="15"/>
+                </Button>
+
+                <Button x:Name="ToolsToggleBtn"
+                        Grid.Column="3"
+                        Style="{StaticResource HeaderIconButtonStyle}"
+                        Margin="2,0,0,0"
+                        AutomationProperties.Name="Ferramentas"
+                        Click="OnToggleToolsClick">
+                    <Path x:Name="ToolsToggleIcon"
+                          Data="M 1.5,1.5 H 6 V 6 H 1.5 Z M 8,1.5 H 12.5 V 6 H 8 Z M 1.5,8 H 6 V 12.5 H 1.5 Z M 8,8 H 12.5 V 12.5 H 8 Z"
+                          Stroke="{DynamicResource TextSecondaryBrush}"
+                          StrokeThickness="1.3"
+                          StrokeLineJoin="Round"
+                          Fill="Transparent"
+                          Width="14" Height="14"/>
+                </Button>
+
+                <Button x:Name="SettingsToggleBtn"
+                        Grid.Column="4"
+                        Style="{StaticResource HeaderIconButtonStyle}"
+                        Margin="2,0,0,0"
                         AutomationProperties.Name="Configurações e Hooks"
                         Click="OnToggleSettingsClick">
                     <Grid Width="16" Height="16">
-                        <Path Data="M 8,5.2 A 2.8,2.8 0 1 1 7.99,5.2 M 8,2.2 L 8,3.6 M 8,12.4 L 8,13.8 M 2.2,8 L 3.6,8 M 12.4,8 L 13.8,8 M 3.9,3.9 L 4.9,4.9 M 11.1,11.1 L 12.1,12.1 M 12.1,3.9 L 11.1,4.9 M 4.9,11.1 L 3.9,12.1"
+                        <Path x:Name="SettingsToggleIcon"
+                              Data="M 8,5.2 A 2.8,2.8 0 1 1 7.99,5.2 M 8,2.2 L 8,3.6 M 8,12.4 L 8,13.8 M 2.2,8 L 3.6,8 M 12.4,8 L 13.8,8 M 3.9,3.9 L 4.9,4.9 M 11.1,11.1 L 12.1,12.1 M 12.1,3.9 L 11.1,4.9 M 4.9,11.1 L 3.9,12.1"
                               Stroke="{DynamicResource TextSecondaryBrush}"
                               StrokeThickness="1.35"
                               StrokeStartLineCap="Round"
@@ -141,7 +180,7 @@
                 </Button>
 
                 <Button x:Name="CloseBtn"
-                        Grid.Column="3"
+                        Grid.Column="5"
                         Style="{StaticResource HeaderIconButtonStyle}"
                         Margin="2,0,0,0"
                         AutomationProperties.Name="Fechar painel"
@@ -152,59 +191,15 @@
                           StrokeStartLineCap="Round"
                           StrokeEndLineCap="Round"/>
                 </Button>
-            </Grid>
-
-            <!-- ROW 1A: MINIMALIST BORDERLESS PIVOT TAB BAR (Avisos | Chat | Ferramentas) -->
-            <Border x:Name="MainNavBar"
-                    Grid.Row="1"
-                    BorderBrush="{DynamicResource DividerBrush}"
-                    BorderThickness="0,0,0,1"
-                    Padding="10,0,10,0"
-                    Visibility="Visible">
-                <UniformGrid x:Name="MainNavGrid" Columns="2">
-                    <RadioButton x:Name="TabAgents"
-                                 Style="{StaticResource NavTabStyle}"
-                                 IsChecked="True"
-                                 AutomationProperties.Name="Aba Avisos"
-                                 Checked="OnNavTabChecked">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock Text="Avisos" VerticalAlignment="Center"/>
-                            <Border x:Name="ActiveCountBadge"
-                                    Margin="5,0,0,0"
-                                    Padding="5,0.5"
-                                    CornerRadius="7"
-                                    Background="{DynamicResource FlyoutControlBrush}"
-                                    Visibility="Collapsed">
-                                <TextBlock x:Name="ActiveCountText"
-                                           Text="0"
-                                           FontSize="10"
-                                           FontWeight="SemiBold"
-                                           Foreground="{DynamicResource TextSecondaryBrush}"/>
-                            </Border>
-                        </StackPanel>
-                    </RadioButton>
-
-                    <RadioButton x:Name="TabChat"
-                                 Style="{StaticResource NavTabStyle}"
-                                 Content="Chat"
-                                 Visibility="Collapsed"
-                                 AutomationProperties.Name="Aba Chat"
-                                 Checked="OnNavTabChecked"/>
-
-                    <RadioButton x:Name="TabTools"
-                                 Style="{StaticResource NavTabStyle}"
-                                 Content="Ferramentas"
-                                 AutomationProperties.Name="Aba Ferramentas"
-                                 Checked="OnNavTabChecked"/>
-                </UniformGrid>
+                </Grid>
             </Border>
 
-            <!-- ROW 1B: DEDICATED SETTINGS HEADER BAR (clear Back exit + Title + Realign) -->
-            <Border x:Name="SettingsHeaderBar"
+            <!-- ROW 1: COMPACT SUB-VIEW HEADER (shown ONLY inside Ferramentas / Chat / Configurações) -->
+            <Border x:Name="SubViewHeaderBar"
                     Grid.Row="1"
                     BorderBrush="{DynamicResource DividerBrush}"
                     BorderThickness="0,0,0,1"
-                    Padding="8,1,10,8"
+                    Padding="8,5,10,5"
                     Visibility="Collapsed">
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -213,12 +208,12 @@
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
 
-                    <Button x:Name="SettingsBackBtn"
+                    <Button x:Name="SubViewBackBtn"
                             Grid.Column="0"
                             Style="{StaticResource GhostButtonStyle}"
-                            Padding="8,4"
-                            AutomationProperties.Name="Voltar para as abas"
-                            Click="OnSettingsBackClick">
+                            Padding="7,3"
+                            AutomationProperties.Name="Voltar"
+                            Click="OnSubViewBackClick">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Path Data="M 6,1 L 1.5,5.5 L 6,10 M 2,5.5 L 11,5.5"
                                   Stroke="{DynamicResource TextSecondaryBrush}"
@@ -227,30 +222,34 @@
                                   StrokeEndLineCap="Round"
                                   StrokeLineJoin="Round"
                                   VerticalAlignment="Center"
-                                  Margin="0,0,6,0"/>
+                                  Margin="0,0,5,0"/>
                             <TextBlock Text="Voltar"
-                                       FontSize="12"
+                                       FontSize="11.5"
                                        Foreground="{DynamicResource TextSecondaryBrush}"
                                        VerticalAlignment="Center"/>
                         </StackPanel>
                     </Button>
 
-                    <TextBlock Grid.Column="1"
-                               Text="Configurações"
+                    <TextBlock x:Name="SubViewTitleText"
+                               Grid.Column="0"
+                               Grid.ColumnSpan="3"
+                               Text="Ferramentas"
                                FontFamily="{DynamicResource UiFontFamily}"
-                               FontSize="12.5"
+                               FontSize="12"
                                FontWeight="SemiBold"
                                Foreground="{DynamicResource TextPrimaryBrush}"
                                HorizontalAlignment="Center"
-                               VerticalAlignment="Center"/>
+                               VerticalAlignment="Center"
+                               IsHitTestVisible="False"/>
 
                     <Button x:Name="RealignBtn"
                             Grid.Column="2"
                             Style="{StaticResource GhostButtonStyle}"
                             Content="Realinhar"
-                            FontSize="11.5"
+                            FontSize="11"
                             Foreground="{DynamicResource TextSecondaryBrush}"
-                            Padding="8,4"
+                            Padding="7,3"
+                            Visibility="Collapsed"
                             Click="OnRealignClick"/>
                 </Grid>
             </Border>

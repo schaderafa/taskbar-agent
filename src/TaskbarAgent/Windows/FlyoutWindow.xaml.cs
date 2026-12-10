@@ -53,8 +53,7 @@ public partial class FlyoutWindow : Window
     private bool _suppressAutoHide;
     private bool _isOpen;
     private bool _openedByHover;
-    private bool _settingsOpen;
-    private int _lastMainTabIndex;
+    private int _activeViewIndex; // 0 = Main feed, 1 = Chat, 2 = Ferramentas, 3 = Configurações
     private nint _hwnd;
     private long _lastDeactivatedHideTickMs;
     private string _lastRenderedSessionsSig = string.Empty;
@@ -77,8 +76,8 @@ public partial class FlyoutWindow : Window
 
     public bool IsFlyoutOpen => _isOpen;
     public bool IsOpenedByHover => _openedByHover;
-    public bool IsSettingsOpen => _settingsOpen;
-    public bool IsChatTabVisible => TabChat.Visibility == Visibility.Visible;
+    public bool IsSettingsOpen => _activeViewIndex == 3;
+    public bool IsChatTabVisible => ChatToggleBtn.Visibility == Visibility.Visible;
 
     public bool WasJustDismissedByDeactivation(int cooldownMs = 320)
         => (Environment.TickCount64 - _lastDeactivatedHideTickMs) <= cooldownMs;
@@ -178,9 +177,9 @@ public partial class FlyoutWindow : Window
             return;
         }
 
-        if (_settingsOpen)
+        if (_activeViewIndex != 0)
         {
-            CloseSettingsToLastTab();
+            SelectTab(0, refreshNow: true);
         }
         else
         {
@@ -305,29 +304,7 @@ public partial class FlyoutWindow : Window
         if (tabIndex == 1 && !IsChatTabVisible)
             tabIndex = 0;
 
-        _suppressSelectionEvents = true;
-        try
-        {
-            _settingsOpen = tabIndex == 3;
-            if (_settingsOpen)
-            {
-                TabAgents.IsChecked = false;
-                TabChat.IsChecked = false;
-                TabTools.IsChecked = false;
-            }
-            else
-            {
-                _lastMainTabIndex = Math.Clamp(tabIndex, 0, 2);
-                TabAgents.IsChecked = _lastMainTabIndex == 0;
-                TabChat.IsChecked = _lastMainTabIndex == 1;
-                TabTools.IsChecked = _lastMainTabIndex == 2;
-            }
-        }
-        finally
-        {
-            _suppressSelectionEvents = false;
-        }
-
+        _activeViewIndex = Math.Clamp(tabIndex, 0, 3);
         UpdateVisibleTab(refreshNow);
     }
 
@@ -392,13 +369,14 @@ public partial class FlyoutWindow : Window
 
         double contentWidth = targetWidth - outerPad - 2;
         double toastHeight = InlineToastBorder.Visibility == Visibility.Visible ? 42 : 0;
-        double chromeHeight = 96 + toastHeight; // Top bar (~47) + segmented nav (~45) + shell borders (2) + toast
+        double subHeaderHeight = SubViewHeaderBar.Visibility == Visibility.Visible ? 36 : 0;
+        double chromeHeight = 50 + subHeaderHeight + toastHeight; // Single clean 48px top bar + optional sub-header + borders + toast
 
         double bodyHeight;
         if (AgentsView.Visibility == Visibility.Visible)
         {
             AgentsListPanel.Measure(new MediaSize(contentWidth - 24, double.PositiveInfinity));
-            bodyHeight = Math.Max(84, AgentsListPanel.DesiredSize.Height + 22);
+            bodyHeight = Math.Max(58, AgentsListPanel.DesiredSize.Height + 18);
         }
         else if (ChatView.Visibility == Visibility.Visible)
         {
@@ -421,11 +399,11 @@ public partial class FlyoutWindow : Window
             if (ToolsView.Content is UIElement toolsContent)
             {
                 toolsContent.Measure(new MediaSize(contentWidth - 24, double.PositiveInfinity));
-                bodyHeight = Math.Max(150, toolsContent.DesiredSize.Height + 26);
+                bodyHeight = Math.Max(120, toolsContent.DesiredSize.Height + 22);
             }
             else
             {
-                bodyHeight = 260;
+                bodyHeight = 220;
             }
         }
         else
@@ -442,7 +420,7 @@ public partial class FlyoutWindow : Window
             }
         }
 
-        double targetHeight = Math.Clamp(Math.Ceiling(chromeHeight + bodyHeight + outerPad), 174, maxH);
+        double targetHeight = Math.Clamp(Math.Ceiling(chromeHeight + bodyHeight + outerPad), 112, maxH);
 
         Width = targetWidth;
         Height = targetHeight;
@@ -488,8 +466,7 @@ public partial class FlyoutWindow : Window
                     e.Handled = true;
                     break;
                 case Key.OemComma:
-                    if (_settingsOpen) CloseSettingsToLastTab();
-                    else SelectTab(3, refreshNow: true);
+                    SelectTab(_activeViewIndex == 3 ? 0 : 3, refreshNow: true);
                     e.Handled = true;
                     break;
                 case Key.N:
@@ -543,17 +520,11 @@ public partial class FlyoutWindow : Window
     private void SyncChatTabVisibility()
     {
         bool hasActiveCli = GetAvailableChatProviders().Count > 0;
-        TabChat.Visibility = hasActiveCli ? Visibility.Visible : Visibility.Collapsed;
-        MainNavGrid.Columns = hasActiveCli ? 3 : 2;
+        ChatToggleBtn.Visibility = hasActiveCli ? Visibility.Visible : Visibility.Collapsed;
 
-        if (!hasActiveCli && ChatView.Visibility == Visibility.Visible && !_settingsOpen)
+        if (!hasActiveCli && _activeViewIndex == 1)
         {
-            _lastMainTabIndex = 0;
-            _suppressSelectionEvents = true;
-            TabAgents.IsChecked = true;
-            TabChat.IsChecked = false;
-            TabTools.IsChecked = false;
-            _suppressSelectionEvents = false;
+            _activeViewIndex = 0;
             UpdateVisibleTab(refreshNow: true);
         }
     }
@@ -581,7 +552,7 @@ public partial class FlyoutWindow : Window
         SyncChatTabVisibility();
         UpdateSettingsHookIndicator();
 
-        if (_settingsOpen || SettingsView.Visibility == Visibility.Visible)
+        if (_activeViewIndex == 3 || SettingsView.Visibility == Visibility.Visible)
             RefreshSettingsView();
         else if (AgentsView.Visibility == Visibility.Visible)
             RefreshLiveViews(force);
@@ -637,8 +608,6 @@ public partial class FlyoutWindow : Window
         var primary = _sessions.GetPrimarySession();
         int unread = _sessions.GetUnreadNotificationCount();
 
-        UpdateAvisosTabBadge(sessions, unread);
-
         // Diff guard: NEVER clear/recreate visual buttons while unchanged (prevents swallowing clicks!)
         var sig = string.Join("|", sessions.Select(s =>
             $"{s.Id}:{(int)s.State}:{(int)s.EffectiveBrand}:{s.Headline}:{s.Detail}:{s.UnreadNotification}:{s.WindowHandle != nint.Zero}"))
@@ -662,7 +631,7 @@ public partial class FlyoutWindow : Window
                 var clearBtn = new WpfButton
                 {
                     Style = (Style)FindResource("GhostButtonStyle"),
-                    Content = "Limpar avisos",
+                    Content = "Limpar",
                     FontSize = 11,
                     Foreground = (MediaBrush)FindResource("AccentTextBrush"),
                     Padding = new Thickness(6, 2, 6, 2)
@@ -694,64 +663,58 @@ public partial class FlyoutWindow : Window
             UpdateAdaptiveSizeAndPosition();
     }
 
-    private void UpdateAvisosTabBadge(IReadOnlyList<AgentSession> sessions, int unread)
-    {
-        if (unread > 0)
-        {
-            ActiveCountBadge.Visibility = Visibility.Visible;
-            ActiveCountText.Text = unread > 9 ? "9+" : unread.ToString();
-
-            bool hasWaiting = sessions.Any(s => s.State == AgentState.WaitingInput);
-            bool hasError = sessions.Any(s => s.State == AgentState.Error);
-            if (hasError)
-            {
-                ActiveCountBadge.Background = (MediaBrush)FindResource("ErrorSubtleBrush");
-                ActiveCountText.Foreground = (MediaBrush)FindResource("ErrorAccentBrush");
-            }
-            else if (hasWaiting)
-            {
-                ActiveCountBadge.Background = (MediaBrush)FindResource("WarningSubtleBrush");
-                ActiveCountText.Foreground = (MediaBrush)FindResource("WarningAccentBrush");
-            }
-            else
-            {
-                ActiveCountBadge.Background = (MediaBrush)FindResource("AccentSubtleBrush");
-                ActiveCountText.Foreground = (MediaBrush)FindResource("AccentTextBrush");
-            }
-        }
-        else if (sessions.Count > 0)
-        {
-            ActiveCountBadge.Visibility = Visibility.Visible;
-            ActiveCountText.Text = sessions.Count.ToString();
-            ActiveCountBadge.Background = (MediaBrush)FindResource("FlyoutControlBrush");
-            ActiveCountText.Foreground = (MediaBrush)FindResource("TextSecondaryBrush");
-        }
-        else
-        {
-            ActiveCountBadge.Visibility = Visibility.Collapsed;
-        }
-    }
-
     private UIElement BuildEmptyAgentsState()
     {
         var relevantHooks = GetRelevantHookStatuses();
         bool hasUnconnectedHooks = relevantHooks.Any(h => !h.IsInstalled);
-        bool chatAvailable = IsChatTabVisible;
+        var primary = _sessions.GetPrimarySession();
 
+        // Ultra-minimalist Touch Bar calm row — zero redundant labels or tutorial paragraphs
         var emptyBox = new Border
         {
             CornerRadius = ActiveTheme.ControlCornerRadius,
             Background = (MediaBrush)FindResource("FlyoutElevatedBrush"),
             BorderBrush = (MediaBrush)FindResource("FlyoutBorderBrush"),
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(12, 9, 12, 9),
+            Padding = new Thickness(12, 10, 10, 10),
             Margin = new Thickness(0, 1, 0, 0)
         };
 
-        var stack = new StackPanel();
+        var dock = new DockPanel();
 
-        var primary = _sessions.GetPrimarySession();
-        var headerRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var rightAction = new WpfButton
+        {
+            Style = (Style)FindResource("GhostButtonStyle"),
+            Content = hasUnconnectedHooks ? "Conectar" : "Testar",
+            FontSize = 11,
+            Foreground = hasUnconnectedHooks
+                ? (MediaBrush)FindResource("AccentTextBrush")
+                : (MediaBrush)FindResource("TextMutedBrush"),
+            Padding = new Thickness(8, 3, 8, 3),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        if (hasUnconnectedHooks)
+        {
+            rightAction.Click += (_, _) =>
+            {
+                _settings.Update(s => s.OnboardingDismissed = true);
+                SelectTab(3, refreshNow: true);
+            };
+        }
+        else
+        {
+            rightAction.Click += (_, _) =>
+            {
+                var proj = GetSelectedProject();
+                var cur = _sessions.GetPrimarySession();
+                _sessions.TriggerDemoPulse(cur.Provider, proj.Name, cur.EffectiveBrand);
+                RefreshLiveViews(force: true);
+            };
+        }
+        DockPanel.SetDock(rightAction, Dock.Right);
+        dock.Children.Add(rightAction);
+
+        var leftRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var icon = new MascotView
         {
             Provider = primary.Provider,
@@ -762,98 +725,22 @@ public partial class FlyoutWindow : Window
             Width = 18,
             Height = 15,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 7, 0)
+            Margin = new Thickness(0, 0, 8, 0)
         };
         icon.ApplyTheme(ActiveTheme.IsDark, ActiveTheme.AccentColor);
-        headerRow.Children.Add(icon);
+        leftRow.Children.Add(icon);
 
-        headerRow.Children.Add(new TextBlock
+        leftRow.Children.Add(new TextBlock
         {
             Text = "Tudo tranquilo",
-            FontSize = 12.5,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = (MediaBrush)FindResource("TextPrimaryBrush"),
+            FontSize = 12,
+            FontWeight = FontWeights.Medium,
+            Foreground = (MediaBrush)FindResource("TextSecondaryBrush"),
             VerticalAlignment = VerticalAlignment.Center
         });
-        stack.Children.Add(headerRow);
+        dock.Children.Add(leftRow);
 
-        stack.Children.Add(new TextBlock
-        {
-            Text = "Avisos de conclusão, erro e aprovação aparecem aqui.",
-            FontSize = 11.2,
-            TextWrapping = TextWrapping.Wrap,
-            Foreground = (MediaBrush)FindResource("TextMutedBrush"),
-            Margin = new Thickness(0, 3, 0, 8)
-        });
-
-        var actions = new StackPanel { Orientation = Orientation.Horizontal };
-
-        if (chatAvailable)
-        {
-            var chatBtn = new WpfButton
-            {
-                Style = (Style)FindResource("FlatButtonStyle"),
-                Content = "Iniciar chat",
-                FontSize = 11,
-                Padding = new Thickness(9, 4, 9, 4),
-                Margin = new Thickness(0, 0, 6, 0)
-            };
-            chatBtn.Click += (_, _) => SelectTab(1, refreshNow: true);
-            actions.Children.Add(chatBtn);
-        }
-
-        if (hasUnconnectedHooks)
-        {
-            var hooksBtn = new WpfButton
-            {
-                Style = (Style)FindResource(chatAvailable ? "GhostButtonStyle" : "FlatButtonStyle"),
-                Content = "Configurar hooks",
-                FontSize = 11,
-                Foreground = chatAvailable ? (MediaBrush)FindResource("AccentTextBrush") : (MediaBrush)FindResource("TextPrimaryBrush"),
-                Padding = new Thickness(8, 4, 8, 4),
-                Margin = new Thickness(0, 0, 6, 0)
-            };
-            hooksBtn.Click += (_, _) =>
-            {
-                _settings.Update(s => s.OnboardingDismissed = true);
-                SelectTab(3, refreshNow: true);
-            };
-            actions.Children.Add(hooksBtn);
-        }
-        else
-        {
-            var toolsBtn = new WpfButton
-            {
-                Style = (Style)FindResource(chatAvailable ? "GhostButtonStyle" : "FlatButtonStyle"),
-                Content = "Ferramentas",
-                FontSize = 11,
-                Foreground = chatAvailable ? (MediaBrush)FindResource("TextSecondaryBrush") : (MediaBrush)FindResource("TextPrimaryBrush"),
-                Padding = new Thickness(9, 4, 9, 4),
-                Margin = new Thickness(0, 0, 6, 0)
-            };
-            toolsBtn.Click += (_, _) => SelectTab(2, refreshNow: true);
-            actions.Children.Add(toolsBtn);
-        }
-
-        var testBtn = new WpfButton
-        {
-            Style = (Style)FindResource("GhostButtonStyle"),
-            Content = "Testar",
-            FontSize = 11,
-            Foreground = (MediaBrush)FindResource("TextSecondaryBrush"),
-            Padding = new Thickness(7, 4, 7, 4)
-        };
-        testBtn.Click += (_, _) =>
-        {
-            var proj = GetSelectedProject();
-            var cur = _sessions.GetPrimarySession();
-            _sessions.TriggerDemoPulse(cur.Provider, proj.Name, cur.EffectiveBrand);
-            RefreshLiveViews(force: true);
-        };
-        actions.Children.Add(testBtn);
-
-        stack.Children.Add(actions);
-        emptyBox.Child = stack;
+        emptyBox.Child = dock;
         return emptyBox;
     }
 
@@ -2101,17 +1988,34 @@ public partial class FlyoutWindow : Window
     {
         if (ChatView is null) return;
 
-        MainNavBar.Visibility = _settingsOpen ? Visibility.Collapsed : Visibility.Visible;
-        SettingsHeaderBar.Visibility = _settingsOpen ? Visibility.Visible : Visibility.Collapsed;
+        bool isSubView = _activeViewIndex != 0;
+        SubViewHeaderBar.Visibility = isSubView ? Visibility.Visible : Visibility.Collapsed;
+        SubViewTitleText.Text = _activeViewIndex switch
+        {
+            1 => "Chat",
+            2 => "Ferramentas",
+            3 => "Configurações",
+            _ => string.Empty
+        };
+        RealignBtn.Visibility = _activeViewIndex == 3 ? Visibility.Visible : Visibility.Collapsed;
 
-        SettingsView.Visibility = _settingsOpen ? Visibility.Visible : Visibility.Collapsed;
-        AgentsView.Visibility = !_settingsOpen && TabAgents.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        ChatView.Visibility = !_settingsOpen && TabChat.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        ToolsView.Visibility = !_settingsOpen && TabTools.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        AgentsView.Visibility = _activeViewIndex == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ChatView.Visibility = _activeViewIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
+        ToolsView.Visibility = _activeViewIndex == 2 ? Visibility.Visible : Visibility.Collapsed;
+        SettingsView.Visibility = _activeViewIndex == 3 ? Visibility.Visible : Visibility.Collapsed;
 
-        SettingsToggleBtn.Background = _settingsOpen
-            ? (MediaBrush)FindResource("FlyoutControlHoverBrush")
-            : MediaBrushes.Transparent;
+        var activeBg = (MediaBrush)FindResource("FlyoutControlHoverBrush");
+        var accentStroke = (MediaBrush)FindResource("AccentBrush");
+        var mutedStroke = (MediaBrush)FindResource("TextSecondaryBrush");
+
+        ChatToggleBtn.Background = _activeViewIndex == 1 ? activeBg : MediaBrushes.Transparent;
+        ChatToggleIcon.Stroke = _activeViewIndex == 1 ? accentStroke : mutedStroke;
+
+        ToolsToggleBtn.Background = _activeViewIndex == 2 ? activeBg : MediaBrushes.Transparent;
+        ToolsToggleIcon.Stroke = _activeViewIndex == 2 ? accentStroke : mutedStroke;
+
+        SettingsToggleBtn.Background = _activeViewIndex == 3 ? activeBg : MediaBrushes.Transparent;
+        SettingsToggleIcon.Stroke = _activeViewIndex == 3 ? accentStroke : mutedStroke;
 
         if (refreshNow)
         {
@@ -2124,28 +2028,17 @@ public partial class FlyoutWindow : Window
             ChatInputBox.Focus();
     }
 
-    private void CloseSettingsToLastTab()
-    {
-        SelectTab(_lastMainTabIndex, refreshNow: true);
-    }
+    private void OnToggleChatClick(object sender, RoutedEventArgs e)
+        => SelectTab(_activeViewIndex == 1 ? 0 : 1, refreshNow: true);
 
-    private void OnNavTabChecked(object sender, RoutedEventArgs e)
-    {
-        if (_suppressSelectionEvents) return;
-        _settingsOpen = false;
-        _lastMainTabIndex = TabAgents.IsChecked == true ? 0 : (TabChat.IsChecked == true ? 1 : 2);
-        UpdateVisibleTab(refreshNow: true);
-    }
+    private void OnToggleToolsClick(object sender, RoutedEventArgs e)
+        => SelectTab(_activeViewIndex == 2 ? 0 : 2, refreshNow: true);
 
     private void OnToggleSettingsClick(object sender, RoutedEventArgs e)
-    {
-        if (_settingsOpen)
-            CloseSettingsToLastTab();
-        else
-            SelectTab(3, refreshNow: true);
-    }
+        => SelectTab(_activeViewIndex == 3 ? 0 : 3, refreshNow: true);
 
-    private void OnSettingsBackClick(object sender, RoutedEventArgs e) => CloseSettingsToLastTab();
+    private void OnSubViewBackClick(object sender, RoutedEventArgs e)
+        => SelectTab(0, refreshNow: true);
 
     private void OnRealignClick(object sender, RoutedEventArgs e)
     {

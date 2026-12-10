@@ -247,7 +247,7 @@ public sealed class TaskbarAnchorService
         var tbDip = ScaleToDip(geo.TaskbarRectPx, scale);
 
         double maxH = GetMaxFlyoutHeightDip(geo, isWin11);
-        flyoutHeightDip = Math.Clamp(flyoutHeightDip, 140, maxH);
+        flyoutHeightDip = Math.Clamp(flyoutHeightDip, 104, maxH);
 
         // Windows 10 flyouts dock flush against the taskbar; Windows 11 floats cleanly with a 10px gap
         double gap = isWin11 ? 4.0 : 0.0;
