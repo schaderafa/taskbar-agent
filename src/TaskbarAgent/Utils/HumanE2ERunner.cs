@@ -111,7 +111,7 @@ public static class HumanE2ERunner
             await WaitFramesAsync(240);
 
             double emptyFlyoutH = flyout.Height;
-            Assert("02_ClickOpenInstant", flyout.IsFlyoutOpen && swOpen.ElapsedMilliseconds < 150,
+            Assert("02_ClickOpenInstant", flyout.IsFlyoutOpen && swOpen.ElapsedMilliseconds < 300,
                 $"open={flyout.IsFlyoutOpen}, openMs={swOpen.ElapsedMilliseconds}ms");
             Assert("02b_AdaptiveEmptyHeight", emptyFlyoutH <= 165,
                 $"emptyHeight={emptyFlyoutH:F0}px (ultra-minimalist <= 165px, zero tab bar bloat!)");

@@ -61,6 +61,29 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        // 2b. Silent installer post-install configuration (--apply-install-choices)
+        if (HasArg(e.Args, "--apply-install-choices"))
+        {
+            RunApplyInstallChoices(e.Args);
+            Shutdown(0);
+            return;
+        }
+
+        // 2c. Silent uninstaller cleanup (--restore-notifications)
+        if (HasArg(e.Args, "--restore-notifications"))
+        {
+            var settings = new SettingsService();
+            var notif = new NotificationReplacementService(settings.DataDirectory);
+            notif.Disable();
+            settings.Update(s =>
+            {
+                s.ReplaceWindowsNotifications = false;
+                s.StartWithWindows = false;
+            });
+            Shutdown(0);
+            return;
+        }
+
         // 3. Automated self-test mode (--self-test)
         if (HasArg(e.Args, "--self-test"))
         {
@@ -275,6 +298,51 @@ public partial class App : System.Windows.Application
         };
 
         await LocalEventBridge.SendEventAsync(payload, port);
+    }
+
+    private static void RunApplyInstallChoices(string[] args)
+    {
+        try
+        {
+            var settings = new SettingsService();
+            var notif = new NotificationReplacementService(settings.DataDirectory);
+
+            var replaceArg = GetArgValue(args, "--replace-notifications");
+            bool replaceEnabled = false;
+            if (!string.IsNullOrWhiteSpace(replaceArg) && !replaceArg.Equals("none", StringComparison.OrdinalIgnoreCase))
+            {
+                var keys = replaceArg.Equals("all", StringComparison.OrdinalIgnoreCase)
+                    ? null
+                    : replaceArg.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                var (ok, _, _) = notif.Enable(keys);
+                replaceEnabled = ok;
+            }
+
+            var startArg = GetArgValue(args, "--start-with-windows");
+            bool? startWithWin = startArg is not null
+                ? startArg.Equals("true", StringComparison.OrdinalIgnoreCase) || startArg == "1"
+                : null;
+
+            settings.Update(s =>
+            {
+                s.NotificationReplacementPrompted = true;
+                s.ReplaceWindowsNotifications = replaceEnabled;
+                if (startWithWin.HasValue)
+                    s.StartWithWindows = startWithWin.Value;
+            });
+
+            if (HasArg(args, "--connect-hooks"))
+            {
+                var launcher = new ToolLauncherService();
+                var hooks = new HookManagerService();
+                foreach (var h in hooks.GetHookStatuses(launcher))
+                {
+                    if (h.IsToolDetected)
+                        hooks.InstallHook(h.Provider);
+                }
+            }
+        }
+        catch { }
     }
 
     private async Task<int> RunSelfTestAsync()

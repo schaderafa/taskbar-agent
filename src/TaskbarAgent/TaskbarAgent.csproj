@@ -15,6 +15,7 @@
     <Version>1.2.0</Version>
     <Product>Taskbar Agent</Product>
     <Description>Minimalist Dynamic Island on the Windows Taskbar for AI CLIs, Desktop Apps, and IDEs.</Description>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <SuppressTfmSupportBuildWarnings>true</SuppressTfmSupportBuildWarnings>
   </PropertyGroup>
 
