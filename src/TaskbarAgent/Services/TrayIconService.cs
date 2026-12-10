@@ -11,7 +11,7 @@ public sealed class TrayIconService : IDisposable
     private readonly NotifyIcon _notifyIcon;
     private Icon? _currentIcon;
     private bool _lastIsDark = true;
-    private BrandKind _lastBrand = BrandKind.ClaudeCode;
+    private BrandKind _lastBrand = BrandKind.GenericIde;
     private bool _hasRendered;
     private bool _disposed;
 
@@ -31,7 +31,7 @@ public sealed class TrayIconService : IDisposable
             ContextMenuStrip = BuildMenu()
         };
 
-        UpdateIcon(isDark: true, brand: BrandKind.ClaudeCode);
+        UpdateIcon(isDark: true, brand: BrandKind.GenericIde);
         _notifyIcon.MouseClick += (_, e) =>
         {
             if (e.Button == MouseButtons.Left)

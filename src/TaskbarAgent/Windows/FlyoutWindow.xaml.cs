@@ -205,6 +205,8 @@ public partial class FlyoutWindow : Window
         try
         {
             _ = new WindowInteropHelper(this).EnsureHandle();
+            RefreshProjectPicker();
+            RefreshCurrentVisibleTab(force: false);
         }
         catch { }
     }
@@ -235,7 +237,7 @@ public partial class FlyoutWindow : Window
 
         // Fast lazy refresh: ONLY refresh the visible tab + lightweight project picker (<15ms, zero UI freeze!)
         RefreshProjectPicker();
-        RefreshCurrentVisibleTab(force: true);
+        RefreshCurrentVisibleTab(force: false);
         UpdateAdaptiveSizeAndPosition();
 
         _isOpen = true;
@@ -573,7 +575,7 @@ public partial class FlyoutWindow : Window
         // Diff guard: NEVER clear/recreate visual buttons while unchanged (prevents swallowing clicks!)
         var sig = string.Join("|", sessions.Select(s =>
             $"{s.Id}:{(int)s.State}:{(int)s.EffectiveBrand}:{s.Headline}:{s.Detail}:{s.UnreadNotification}:{s.WindowHandle != nint.Zero}"))
-            + $"#{primary.Id}#{unread}#{ActiveTheme.IsDark}#{ActiveTheme.IsWindows11}";
+            + $"#{primary.Id}#{(int)primary.EffectiveBrand}#{unread}#{ActiveTheme.IsDark}#{ActiveTheme.IsWindows11}";
         if (!force && sig == _lastRenderedSessionsSig)
             return;
         _lastRenderedSessionsSig = sig;
@@ -680,11 +682,12 @@ public partial class FlyoutWindow : Window
 
         var stack = new StackPanel();
 
+        var primary = _sessions.GetPrimarySession();
         var headerRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var icon = new MascotView
         {
-            Provider = _settings.Current.DefaultChatProvider,
-            Brand = BrandCatalog.FromCliProvider(_settings.Current.DefaultChatProvider),
+            Provider = primary.Provider,
+            Brand = primary.EffectiveBrand,
             AgentState = AgentState.Ready,
             Animate = false,
             ShowStatusDot = false,
@@ -758,7 +761,8 @@ public partial class FlyoutWindow : Window
             testBtn.Click += (_, _) =>
             {
                 var proj = GetSelectedProject();
-                _sessions.TriggerDemoPulse(_settings.Current.DefaultChatProvider, proj.Name);
+                var cur = _sessions.GetPrimarySession();
+                _sessions.TriggerDemoPulse(cur.Provider, proj.Name, cur.EffectiveBrand);
                 RefreshLiveViews(force: true);
             };
             actions.Children.Add(testBtn);

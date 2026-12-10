@@ -18,7 +18,7 @@ public partial class MascotView : System.Windows.Controls.UserControl
 
     public static readonly DependencyProperty ProviderProperty =
         DependencyProperty.Register(nameof(Provider), typeof(ProviderKind), typeof(MascotView),
-            new PropertyMetadata(ProviderKind.Claude, OnVisualPropChanged));
+            new PropertyMetadata(ProviderKind.Ide, OnVisualPropChanged));
 
     public static readonly DependencyProperty BrandProperty =
         DependencyProperty.Register(nameof(Brand), typeof(BrandKind?), typeof(MascotView),

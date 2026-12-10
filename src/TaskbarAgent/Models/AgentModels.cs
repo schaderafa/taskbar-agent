@@ -73,9 +73,9 @@ public enum ToolCategory
 public sealed class AgentSession
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
-    public ProviderKind Provider { get; set; } = ProviderKind.Claude;
+    public ProviderKind Provider { get; set; } = ProviderKind.Ide;
     public BrandKind? Brand { get; set; }
-    public string SourceName { get; set; } = "Claude Code";
+    public string SourceName { get; set; } = "Taskbar Agent";
     public string ProjectName { get; set; } = "Workspace";
     public string ProjectPath { get; set; } = string.Empty;
     public AgentState State { get; set; } = AgentState.Ready;

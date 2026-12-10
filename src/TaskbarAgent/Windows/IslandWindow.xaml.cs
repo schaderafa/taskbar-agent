@@ -348,6 +348,7 @@ public partial class IslandWindow : Window
     private void OnForegroundWindowChanged(nint hook, uint eventType, nint hwnd, int idObj, int idChild, uint thread, uint time)
     {
         Dispatcher.BeginInvoke(MaintainAnchorAndZOrder);
+        _sessions.NotifyForegroundChanged();
     }
 
     private void MaintainAnchorAndZOrder()
@@ -407,7 +408,7 @@ public partial class IslandWindow : Window
 
         bool isWorking = _currentSession.IsActiveWork;
         bool isPeeking = IsCurrentlyPeeking(_currentSession);
-        string sig = $"{_currentSession.Id}|{(int)_currentSession.Provider}|{(int)_currentSession.State}|{_currentSession.Headline}|{_currentSession.Detail}|{_sessionCount}|{isWorking}|{isPeeking}";
+        string sig = $"{_currentSession.Id}|{(int)_currentSession.Provider}|{(int)_currentSession.EffectiveBrand}|{(int)_currentSession.State}|{_currentSession.Headline}|{_currentSession.Detail}|{_sessionCount}|{isWorking}|{isPeeking}";
         if (sig == _lastVisualSignature)
             return;
         _lastVisualSignature = sig;

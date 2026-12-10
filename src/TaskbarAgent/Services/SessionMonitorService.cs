@@ -19,6 +19,14 @@ public sealed class SessionMonitorService : IDisposable
         string Title,
         string ExtractedProject);
 
+    private sealed record AmbientContext(
+        ProviderKind Provider,
+        BrandKind Brand,
+        string SourceName,
+        string? ProcessName,
+        string? ProjectHint,
+        DateTimeOffset UpdatedAt);
+
     private readonly SettingsService _settings;
     private readonly ConcurrentDictionary<string, AgentSession> _hookSessions = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, AgentSession> _chatSessions = new(StringComparer.OrdinalIgnoreCase);
@@ -26,6 +34,10 @@ public sealed class SessionMonitorService : IDisposable
 
     private List<AgentSession> _snapshotSessions = [];
     private List<ProjectWorkspace> _snapshotProjects = [];
+    private AmbientContext _ambientContext = new(ProviderKind.Ide, BrandKind.GenericIde, "Taskbar Agent", null, null, DateTimeOffset.MinValue);
+    private AmbientContext? _lastFocusedAmbient;
+    private AmbientContext? _lastHookAmbient;
+    private long _lastFgNudgeTickMs;
     private System.Threading.Timer? _pollTimer;
     private int _selectedIndex;
     private int _refreshRunning;
@@ -165,13 +177,22 @@ public sealed class SessionMonitorService : IDisposable
         _ = Task.Run(RefreshNow);
     }
 
+    public void NotifyForegroundChanged()
+    {
+        if (_disposed) return;
+        long nowMs = Environment.TickCount64;
+        if (nowMs - Interlocked.Read(ref _lastFgNudgeTickMs) < 250) return;
+        Interlocked.Exchange(ref _lastFgNudgeTickMs, nowMs);
+        _ = Task.Run(RefreshNow);
+    }
+
     private void ApplyInstantSnapshotRemoval(Predicate<AgentSession> removePredicate)
     {
         lock (_sync)
         {
             _snapshotSessions.RemoveAll(removePredicate);
             if (_selectedIndex >= _snapshotSessions.Count) _selectedIndex = 0;
-            _lastStateFingerprint = ComputeFingerprint(_snapshotSessions, _snapshotProjects, _selectedIndex);
+            _lastStateFingerprint = ComputeFingerprint(_snapshotSessions, _snapshotProjects, _selectedIndex, _ambientContext);
         }
         StateChanged?.Invoke();
     }
@@ -192,7 +213,7 @@ public sealed class SessionMonitorService : IDisposable
                 .ToList();
 
             _selectedIndex = 0;
-            _lastStateFingerprint = ComputeFingerprint(_snapshotSessions, _snapshotProjects, _selectedIndex);
+            _lastStateFingerprint = ComputeFingerprint(_snapshotSessions, _snapshotProjects, _selectedIndex, _ambientContext);
         }
         StateChanged?.Invoke();
     }
@@ -287,6 +308,17 @@ public sealed class SessionMonitorService : IDisposable
         };
 
         _hookSessions[id] = session;
+
+        if (!string.Equals(id, "demo-onboarding-pulse", StringComparison.OrdinalIgnoreCase))
+        {
+            _lastHookAmbient = new AmbientContext(
+                provider,
+                resolvedBrand,
+                session.SourceName,
+                null,
+                string.IsNullOrWhiteSpace(projectName) ? null : projectName,
+                now);
+        }
 
         var prevState = prior?.State ?? AgentState.Ready;
         var elapsed = prior is not null ? now - prior.StartedWorkingAt : TimeSpan.Zero;
@@ -408,9 +440,9 @@ public sealed class SessionMonitorService : IDisposable
         return removed;
     }
 
-    public void TriggerDemoPulse(ProviderKind provider, string projectName)
+    public void TriggerDemoPulse(ProviderKind provider, string projectName, BrandKind? brandOverride = null)
     {
-        var brand = BrandCatalog.FromCliProvider(provider);
+        var brand = brandOverride ?? BrandCatalog.FromCliProvider(provider);
         IngestHookEvent(new HookEventPayload
         {
             SessionId = "demo-onboarding-pulse",
@@ -489,9 +521,10 @@ public sealed class SessionMonitorService : IDisposable
             var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             ScanKnownProjectCatalog(userProfile, knownProjects);
 
-            // Detect LIVE open projects + open window handles + live PIDs
-            var (openWindows, livePids) = ScanLiveEnvironment(userProfile, activeSessions, knownProjects);
+            // Detect LIVE open projects + open window handles + live PIDs + running process names
+            var (openWindows, livePids, runningNames) = ScanLiveEnvironment(userProfile, activeSessions, knownProjects);
             var fgHwnd = Win32Native.GetForegroundWindow();
+            var nextAmbient = ResolveAmbientContext(openWindows, runningNames, fgHwnd);
 
             // Merge live hook and built-in chat sessions with smart calm-tech expiration
             var now = DateTimeOffset.UtcNow;
@@ -615,10 +648,11 @@ public sealed class SessionMonitorService : IDisposable
             {
                 _snapshotSessions = mergedSessions;
                 _snapshotProjects = orderedProjects;
+                _ambientContext = nextAmbient;
                 if (_selectedIndex >= _snapshotSessions.Count)
                     _selectedIndex = 0;
 
-                var nextFp = ComputeFingerprint(mergedSessions, orderedProjects, _selectedIndex);
+                var nextFp = ComputeFingerprint(mergedSessions, orderedProjects, _selectedIndex, nextAmbient);
                 changed = !string.Equals(nextFp, _lastStateFingerprint, StringComparison.Ordinal);
                 _lastStateFingerprint = nextFp;
             }
@@ -633,10 +667,12 @@ public sealed class SessionMonitorService : IDisposable
         }
     }
 
-    private static string ComputeFingerprint(List<AgentSession> sessions, List<ProjectWorkspace> projects, int selectedIdx)
+    private static string ComputeFingerprint(List<AgentSession> sessions, List<ProjectWorkspace> projects, int selectedIdx, AmbientContext ambient)
     {
         var sb = new System.Text.StringBuilder(256);
-        sb.Append(selectedIdx).Append('|');
+        sb.Append(selectedIdx).Append('|')
+          .Append((int)ambient.Brand).Append(':')
+          .Append(ambient.SourceName).Append('|');
         foreach (var s in sessions)
         {
             bool peeking = s.PeekUntilUtc.HasValue && DateTimeOffset.UtcNow < s.PeekUntilUtc.Value;
@@ -730,7 +766,7 @@ public sealed class SessionMonitorService : IDisposable
         }
     }
 
-    private static (List<OpenWindowInfo> Windows, HashSet<int> LivePids) ScanLiveEnvironment(
+    private static (List<OpenWindowInfo> Windows, HashSet<int> LivePids, HashSet<string> RunningNames) ScanLiveEnvironment(
         string userProfile,
         List<AgentSession> sessions,
         Dictionary<string, ProjectWorkspace> projects)
@@ -917,7 +953,118 @@ public sealed class SessionMonitorService : IDisposable
             return true;
         }, nint.Zero);
 
-        return (openWindows, livePids);
+        return (openWindows, livePids, runningNames);
+    }
+
+    private AmbientContext ResolveAmbientContext(
+        List<OpenWindowInfo> openWindows,
+        HashSet<string> runningNames,
+        nint fgHwnd)
+    {
+        var now = DateTimeOffset.UtcNow;
+
+        // 1. Currently focused recognized IDE / AI app window (instant context switching!)
+        if (fgHwnd != nint.Zero)
+        {
+            var fgWin = openWindows.FirstOrDefault(w => w.Handle == fgHwnd);
+            if (fgWin is not null)
+            {
+                bool isPlainTerminal = fgWin.ProcessName is "WindowsTerminal" or "pwsh" or "powershell"
+                    && fgWin.Provider == ProviderKind.Ide;
+                if (!isPlainTerminal || !openWindows.Any(w => w.ProcessName is not ("WindowsTerminal" or "pwsh" or "powershell")))
+                {
+                    var fgBrand = ResolveWindowBrand(fgWin);
+                    var ctx = new AmbientContext(
+                        fgWin.Provider,
+                        fgBrand,
+                        BrandCatalog.Get(fgBrand).DisplayName,
+                        fgWin.ProcessName,
+                        fgWin.ExtractedProject,
+                        now);
+                    _lastFocusedAmbient = ctx;
+                    return ctx;
+                }
+            }
+        }
+
+        // 2. Keep sticky last-focused IDE/AI app while its process is still alive (no flicker when alt-tabbing to browser)
+        if (_lastFocusedAmbient is not null)
+        {
+            bool stillAlive = string.IsNullOrWhiteSpace(_lastFocusedAmbient.ProcessName)
+                || runningNames.Contains(_lastFocusedAmbient.ProcessName);
+            if (stillAlive)
+                return _lastFocusedAmbient;
+            _lastFocusedAmbient = null;
+        }
+
+        // 3. Most recent live hook provider (within last 20 min) if no IDE was explicitly focused yet
+        if (_lastHookAmbient is not null && now - _lastHookAmbient.UpdatedAt < TimeSpan.FromMinutes(20))
+            return _lastHookAmbient;
+
+        // 4. Highest-priority running AI IDE / AI agent / code editor on the machine (never falsely claim Claude!)
+        var runningPriority = new (string Proc, ProviderKind Provider, BrandKind Brand)[]
+        {
+            ("Antigravity", ProviderKind.Antigravity, BrandKind.Antigravity),
+            ("Cursor", ProviderKind.Ide, BrandKind.Cursor),
+            ("Windsurf", ProviderKind.Ide, BrandKind.Windsurf),
+            ("claude", ProviderKind.Claude, BrandKind.ClaudeCode),
+            ("Claude", ProviderKind.Claude, BrandKind.Claude),
+            ("ChatGPT", ProviderKind.ChatGpt, BrandKind.ChatGpt),
+            ("Code", ProviderKind.Ide, BrandKind.VsCode),
+            ("devenv", ProviderKind.Ide, BrandKind.VisualStudio),
+            ("rider64", ProviderKind.Ide, BrandKind.Rider),
+            ("idea64", ProviderKind.Ide, BrandKind.IntelliJ),
+            ("pycharm64", ProviderKind.Ide, BrandKind.PyCharm),
+            ("webstorm64", ProviderKind.Ide, BrandKind.WebStorm),
+            ("Godot", ProviderKind.Ide, BrandKind.Godot),
+            ("Godot_v4", ProviderKind.Ide, BrandKind.Godot),
+            ("Zed", ProviderKind.Ide, BrandKind.Zed),
+            ("sublime_text", ProviderKind.Ide, BrandKind.Sublime)
+        };
+
+        foreach (var (proc, provider, brand) in runningPriority)
+        {
+            bool matchProc = runningNames.Contains(proc)
+                || (proc == "Godot" && runningNames.Any(n => n.StartsWith("Godot", StringComparison.OrdinalIgnoreCase)));
+            if (!matchProc) continue;
+
+            var win = openWindows.FirstOrDefault(w => w.ProcessName.Equals(proc, StringComparison.OrdinalIgnoreCase));
+            return new AmbientContext(
+                provider,
+                brand,
+                BrandCatalog.Get(brand).DisplayName,
+                proc,
+                win?.ExtractedProject,
+                now);
+        }
+
+        // 4b. Open terminal specifically running an AI CLI (claude / gemini / codex)
+        var cliTerm = openWindows.FirstOrDefault(w => w.Provider is ProviderKind.Claude or ProviderKind.Gemini or ProviderKind.Codex);
+        if (cliTerm is not null)
+        {
+            var termBrand = BrandCatalog.FromCliProvider(cliTerm.Provider);
+            return new AmbientContext(
+                cliTerm.Provider,
+                termBrand,
+                BrandCatalog.Get(termBrand).DisplayName,
+                cliTerm.ProcessName,
+                cliTerm.ExtractedProject,
+                now);
+        }
+
+        // 5. Neutral Taskbar Agent fallback when NO IDE or AI tool is open (never impersonate Claude)
+        return new AmbientContext(ProviderKind.Ide, BrandKind.GenericIde, "Taskbar Agent", null, null, now);
+    }
+
+    private static BrandKind ResolveWindowBrand(OpenWindowInfo win)
+    {
+        if (win.ProcessName is "WindowsTerminal" or "pwsh" or "powershell")
+        {
+            if (win.Provider is ProviderKind.Claude or ProviderKind.Gemini or ProviderKind.Codex)
+                return BrandCatalog.FromCliProvider(win.Provider);
+            return BrandKind.Terminal;
+        }
+        return BrandCatalog.Resolve(win.Provider, win.AppName, preferCliVariant: false);
     }
 
     private static void AttachWindowHandles(List<AgentSession> sessions, List<OpenWindowInfo> windows)
@@ -1176,12 +1323,14 @@ public sealed class SessionMonitorService : IDisposable
                 string.Equals(p.Path, _settings.Current.ActiveProjectPath, StringComparison.OrdinalIgnoreCase))
             ?? _snapshotProjects.FirstOrDefault();
 
+        var ambient = _ambientContext;
         return new AgentSession
         {
             Id = "default-ready",
-            Provider = _settings.Current.DefaultChatProvider,
-            SourceName = DefaultSourceName(_settings.Current.DefaultChatProvider),
-            ProjectName = activeProj?.Name ?? string.Empty,
+            Provider = ambient.Provider,
+            Brand = ambient.Brand,
+            SourceName = ambient.SourceName,
+            ProjectName = activeProj?.Name ?? ambient.ProjectHint ?? string.Empty,
             ProjectPath = activeProj?.Path ?? string.Empty,
             State = AgentState.Ready,
             Headline = "Pronto",

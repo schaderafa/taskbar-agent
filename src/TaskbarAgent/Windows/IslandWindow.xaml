@@ -124,7 +124,7 @@
 
                     <TextBlock x:Name="VProjectText"
                                Grid.Row="2"
-                               Text="Claude"
+                               Text="Agente"
                                HorizontalAlignment="Center"
                                FontFamily="{DynamicResource UiFontFamily}"
                                FontSize="9.5"
@@ -175,7 +175,7 @@
                             Height="2"
                             CornerRadius="1"
                             HorizontalAlignment="Left"
-                            Background="{DynamicResource ClaudeAccentBrush}">
+                            Background="{DynamicResource AccentBrush}">
                         <Border.RenderTransform>
                             <TranslateTransform x:Name="ProgressTransform" X="-68"/>
                         </Border.RenderTransform>
