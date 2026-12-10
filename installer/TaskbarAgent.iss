@@ -161,7 +161,7 @@ var
   LocalApp, UserProf, ProgFiles: string;
 begin
   LocalApp := ExpandConstant('{localappdata}');
-  UserProf := ExpandConstant('{userprofile}');
+  UserProf := GetEnv('USERPROFILE');
   ProgFiles := ExpandConstant('{autopf}');
 
   if HasNotificationSubkeyContaining('antigravity')
