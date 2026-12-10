@@ -86,10 +86,10 @@ public static class SnapshotVerifier
             Provider = ProviderKind.Ide,
             Brand = BrandKind.Godot,
             SourceName = "Godot",
-            ProjectName = "PlasticBoy",
+            ProjectName = "demo-game",
             State = AgentState.Ready,
             Headline = "Pronto",
-            Detail = "PlasticBoy"
+            Detail = "demo-game"
         };
 
         // 1. Render Island Bar Matrix (Win10 & Win11 Dark/Light + Vertical)

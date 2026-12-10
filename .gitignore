@@ -1,13 +1,19 @@
 # .NET / Visual Studio / Rider build artifacts
 bin/
 obj/
+dist/
 .vs/
 .idea/
 *.user
 *.suo
 *.cache
 *.log
+*.bak
+*.taskbaragent.bak
 selftest_report.txt
+
+# Internal design & local tooling artifacts
+.impeccable/
 
 # OS files
 Thumbs.db

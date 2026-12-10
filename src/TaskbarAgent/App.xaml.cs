@@ -516,10 +516,14 @@ public partial class App : System.Windows.Application
                 && lIsland.Left >= 0 && lIsland.Right <= 64
                 && rFlyout.Right < 1856;
 
-            // Product services checks (version comparator, notification AppId filter, atomic settings roundtrip)
+            // Product services checks (version comparator, HTTPS update guard, path sanitizer, notification AppId filter)
             bool verOk = UpdateService.IsNewerSemanticVersion("1.2.0", "1.3.0")
                 && !UpdateService.IsNewerSemanticVersion("1.2.0", "1.2.0")
-                && !UpdateService.IsNewerSemanticVersion("1.2.1", "1.2.0");
+                && !UpdateService.IsNewerSemanticVersion("1.2.1", "1.2.0")
+                && UpdateService.IsTrustedGitHubDownloadUrl("https://github.com/schaderafa/taskbar-agent/releases/download/v1.2.0/TaskbarAgent-win-x64.zip")
+                && !UpdateService.IsTrustedGitHubDownloadUrl("http://github.com/schaderafa/taskbar-agent/file.zip")
+                && !UpdateService.IsTrustedGitHubDownloadUrl("https://evil.example.com/TaskbarAgent.zip")
+                && UpdateService.SanitizePathSegment("../1.2.0") == "1.2.0";
             bool notifFilterOk = NotificationReplacementService.IsTargetAppId("electron.app.Antigravity")
                 && NotificationReplacementService.IsTargetAppId("com.squirrel.AnthropicClaude.claude")
                 && !NotificationReplacementService.IsTargetAppId("TaskbarAgent");

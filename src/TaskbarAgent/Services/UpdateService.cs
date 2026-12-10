@@ -3,6 +3,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Net.Http;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -16,7 +17,9 @@ public sealed record UpdateCheckResult(
     string? ReleasePageUrl,
     string? Summary,
     bool IsGitRepoUpdate = false,
-    string? GitRepoRoot = null);
+    string? GitRepoRoot = null,
+    string? ChecksumsUrl = null,
+    string? AssetFileName = null);
 
 /// <summary>
 /// Lightweight, zero-dependency auto-updater supporting both official GitHub Releases (portable .zip)
@@ -82,27 +85,42 @@ public sealed class UpdateService : IDisposable
                 var name = root.TryGetProperty("name", out var nameEl) ? nameEl.GetString() : tag;
 
                 string? zipUrl = null;
+                string? zipName = null;
+                string? checksumsUrl = null;
                 if (root.TryGetProperty("assets", out var assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var asset in assetsEl.EnumerateArray())
                     {
                         var assetName = asset.TryGetProperty("name", out var an) ? an.GetString() ?? string.Empty : string.Empty;
-                        if (assetName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                        var dlUrl = asset.TryGetProperty("browser_download_url", out var dl) ? dl.GetString() : null;
+                        if (!IsTrustedGitHubDownloadUrl(dlUrl)) continue;
+
+                        if (assetName.Equals("SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase))
                         {
-                            zipUrl = asset.TryGetProperty("browser_download_url", out var dl) ? dl.GetString() : null;
-                            if (assetName.Contains("win", StringComparison.OrdinalIgnoreCase)) break;
+                            checksumsUrl = dlUrl;
+                        }
+                        else if (assetName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (zipUrl is null || assetName.Contains("win", StringComparison.OrdinalIgnoreCase))
+                            {
+                                zipUrl = dlUrl;
+                                zipName = assetName;
+                            }
                         }
                     }
                 }
 
                 bool newer = IsNewerSemanticVersion(current, latestClean);
+                var safeReleaseUrl = IsTrustedGitHubDownloadUrl(htmlUrl) ? htmlUrl : RepoReleasesPage;
                 var result = new UpdateCheckResult(
                     newer,
                     current,
                     latestClean,
                     zipUrl,
-                    htmlUrl ?? RepoReleasesPage,
-                    newer ? $"Nova versão v{latestClean} ({name})" : $"Atualizado (v{current})");
+                    safeReleaseUrl,
+                    newer ? $"Nova versão v{latestClean} ({name})" : $"Atualizado (v{current})",
+                    ChecksumsUrl: checksumsUrl,
+                    AssetFileName: zipName);
 
                 RecordCheckResult(result);
                 return result;
@@ -144,13 +162,17 @@ public sealed class UpdateService : IDisposable
             "updates");
         Directory.CreateDirectory(updatesDir);
 
-        // Mode A: Official GitHub Release ZIP download + atomic swap
+        // Mode A: Official GitHub Release ZIP download + SHA-256 verification + Zip-Slip guard + atomic swap
         if (!string.IsNullOrWhiteSpace(info.DownloadUrl))
         {
+            if (!IsTrustedGitHubDownloadUrl(info.DownloadUrl))
+                return (false, "URL de atualização bloqueada por política de segurança.");
+
             try
             {
-                var zipPath = Path.Combine(updatesDir, $"TaskbarAgent_{info.LatestVersion}.zip");
-                var stageDir = Path.Combine(updatesDir, $"stage_{info.LatestVersion}");
+                var safeVer = SanitizePathSegment(info.LatestVersion);
+                var zipPath = Path.Combine(updatesDir, $"TaskbarAgent_{safeVer}.zip");
+                var stageDir = Path.Combine(updatesDir, $"stage_{safeVer}");
                 if (Directory.Exists(stageDir)) Directory.Delete(stageDir, recursive: true);
 
                 using (var dlResp = await _http.GetAsync(info.DownloadUrl, ct).ConfigureAwait(false))
@@ -160,7 +182,24 @@ public sealed class UpdateService : IDisposable
                     await dlResp.Content.CopyToAsync(fs, ct).ConfigureAwait(false);
                 }
 
-                ZipFile.ExtractToDirectory(zipPath, stageDir, overwriteFiles: true);
+                // Verify SHA-256 integrity against official release SHA256SUMS.txt when available
+                if (!string.IsNullOrWhiteSpace(info.ChecksumsUrl) && IsTrustedGitHubDownloadUrl(info.ChecksumsUrl))
+                {
+                    var sumsBody = await _http.GetStringAsync(info.ChecksumsUrl, ct).ConfigureAwait(false);
+                    var targetFile = string.IsNullOrWhiteSpace(info.AssetFileName) ? "TaskbarAgent-win-x64.zip" : info.AssetFileName;
+                    var expectedHash = ParseExpectedSha256(sumsBody, targetFile);
+                    if (!string.IsNullOrWhiteSpace(expectedHash))
+                    {
+                        var actualHash = ComputeFileSha256(zipPath);
+                        if (!string.Equals(expectedHash, actualHash, StringComparison.OrdinalIgnoreCase))
+                        {
+                            try { File.Delete(zipPath); } catch { }
+                            return (false, "Verificação SHA-256 falhou; atualização abortada por segurança.");
+                        }
+                    }
+                }
+
+                ExtractZipSafely(zipPath, stageDir);
 
                 // Support zip archives that contain either root files or a single nested folder
                 var sourceDir = stageDir;
@@ -379,6 +418,75 @@ public sealed class UpdateService : IDisposable
         _settings.Current.LastUpdateCheckUtc = DateTimeOffset.UtcNow;
         _settings.Save(notify: false);
         UpdateAvailabilityChanged?.Invoke(result);
+    }
+
+    public static bool IsTrustedGitHubDownloadUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            return false;
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            return false;
+        var host = uri.Host.ToLowerInvariant();
+        return host == "github.com"
+            || host == "objects.githubusercontent.com"
+            || host == "release-assets.githubusercontent.com"
+            || host.EndsWith(".githubusercontent.com", StringComparison.Ordinal);
+    }
+
+    public static string SanitizePathSegment(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "latest";
+        var sb = new StringBuilder(raw.Length);
+        foreach (var ch in raw)
+        {
+            if (char.IsLetterOrDigit(ch) || ch is '.' or '-' or '_')
+                sb.Append(ch);
+        }
+        var clean = sb.ToString().Trim('.');
+        return string.IsNullOrWhiteSpace(clean) ? "latest" : clean;
+    }
+
+    private static string? ParseExpectedSha256(string checksumsText, string fileName)
+    {
+        foreach (var line in checksumsText.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var parts = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 2 && parts[^1].TrimStart('*').Equals(fileName, StringComparison.OrdinalIgnoreCase) && parts[0].Length == 64)
+                return parts[0];
+        }
+        return null;
+    }
+
+    private static string ComputeFileSha256(string filePath)
+    {
+        using var fs = File.OpenRead(filePath);
+        return Convert.ToHexString(SHA256.HashData(fs)).ToLowerInvariant();
+    }
+
+    private static void ExtractZipSafely(string zipPath, string destinationDir)
+    {
+        Directory.CreateDirectory(destinationDir);
+        var fullDest = Path.GetFullPath(destinationDir);
+        if (!fullDest.EndsWith(Path.DirectorySeparatorChar))
+            fullDest += Path.DirectorySeparatorChar;
+
+        using var archive = ZipFile.OpenRead(zipPath);
+        foreach (var entry in archive.Entries)
+        {
+            var targetPath = Path.GetFullPath(Path.Combine(fullDest, entry.FullName));
+            if (!targetPath.StartsWith(fullDest, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Entrada ZIP bloqueada por proteção contra path traversal.");
+
+            if (string.IsNullOrEmpty(entry.Name))
+            {
+                Directory.CreateDirectory(targetPath);
+            }
+            else
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
+                entry.ExtractToFile(targetPath, overwrite: true);
+            }
+        }
     }
 
     public void Dispose()
