@@ -236,7 +236,7 @@ public sealed class AppSettings
     public AppThemeMode Theme { get; set; } = AppThemeMode.Auto;
     public ShellStyleMode ShellStyle { get; set; } = ShellStyleMode.Auto;
     public IslandPositionMode PositionMode { get; set; } = IslandPositionMode.AutoWeatherSlot;
-    public IslandPresenceMode PresenceMode { get; set; } = IslandPresenceMode.AlwaysVisible;
+    public IslandPresenceMode PresenceMode { get; set; } = IslandPresenceMode.OnlyWhenAgentActive;
     // Click-to-toggle is primary per Microsoft Fluent / NN/g / Calm Tech research (avoids accidental taskbar sweeps)
     public bool OpenOnHover { get; set; } = false;
     public bool HideInFullscreen { get; set; } = true;

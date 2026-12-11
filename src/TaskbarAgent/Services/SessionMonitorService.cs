@@ -38,6 +38,7 @@ public sealed class SessionMonitorService : IDisposable
     private AmbientContext? _lastFocusedAmbient;
     private AmbientContext? _lastHookAmbient;
     private long _lastFgNudgeTickMs;
+    private long _lastActiveTickMs;
     private System.Threading.Timer? _pollTimer;
     private int _selectedIndex;
     private int _refreshRunning;
@@ -90,8 +91,18 @@ public sealed class SessionMonitorService : IDisposable
     {
         get
         {
+            // Grace period (20s) so a transient scan miss never makes the island vanish/blink.
             lock (_sync)
-                return _snapshotSessions.Count > 0 || _ambientContext.Brand != BrandKind.GenericIde;
+            {
+                bool active = _snapshotSessions.Count > 0 || _ambientContext.Brand != BrandKind.GenericIde;
+                long now = Environment.TickCount64;
+                if (active)
+                {
+                    _lastActiveTickMs = now;
+                    return true;
+                }
+                return _lastActiveTickMs != 0 && now - _lastActiveTickMs < 20_000;
+            }
         }
     }
 

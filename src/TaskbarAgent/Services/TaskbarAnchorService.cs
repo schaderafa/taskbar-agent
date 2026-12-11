@@ -473,8 +473,8 @@ public sealed class TaskbarAnchorService
         {
             if (Win32Native.SHQueryUserNotificationState(out var qState) == 0)
             {
-                if (qState is Win32Native.QUERY_USER_NOTIFICATION_STATE.QUNS_RUNNING_D3D_FULL_SCREEN
-                    or Win32Native.QUERY_USER_NOTIFICATION_STATE.QUNS_BUSY)
+                // QUNS_BUSY fires for many non-fullscreen situations (causing blinking) — only true D3D fullscreen counts.
+                if (qState is Win32Native.QUERY_USER_NOTIFICATION_STATE.QUNS_RUNNING_D3D_FULL_SCREEN)
                     return true;
             }
 

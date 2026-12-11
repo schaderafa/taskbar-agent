@@ -395,6 +395,8 @@ public partial class IslandWindow : Window
         _sessions.NotifyForegroundChanged();
     }
 
+    private long _hideSinceMs;
+
     private void MaintainAnchorAndZOrder()
     {
         if (_userHidden) return;
@@ -406,6 +408,15 @@ public partial class IslandWindow : Window
         bool shouldHide = (_settings.Current.HideInFullscreen && geo.IsFullscreenActive)
             || geo.IsHiddenByAutoHide
             || hideForZenPresence;
+
+        // Hysteresis: show instantly, but hide only after the condition persisted ~2.5s (kills blinking).
+        long nowMs = Environment.TickCount64;
+        if (!shouldHide)
+            _hideSinceMs = 0;
+        else if (_hideSinceMs == 0)
+            _hideSinceMs = nowMs;
+        if (shouldHide && !_isFlyoutOpen && nowMs - _hideSinceMs < 2500)
+            shouldHide = false;
 
         if (shouldHide)
         {

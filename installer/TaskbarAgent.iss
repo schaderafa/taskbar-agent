@@ -1,10 +1,10 @@
-﻿; Taskbar Agent — Native Windows Installer (Inno Setup 6)
+; Taskbar Agent — Native Windows Installer (Inno Setup 6)
 ; Per-user install (zero UAC admin prompt), Start Menu shortcut, auto-start,
 ; detected AI/IDE notification replacement picker with "Selecionar todos",
 ; automatic hook wiring, and 100% reversible uninstall.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.2.0"
+  #define MyAppVersion "1.2.1"
 #endif
 
 #ifndef DistDir
